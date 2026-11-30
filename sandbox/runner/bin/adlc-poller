@@ -1121,6 +1121,35 @@ remove_workspace() { # remove_workspace <n>
     | xargs -r git -C "$REPO_DIR" branch -D >/dev/null 2>&1
   [ ! -e "$wt" ]
 }
+# Branches of closed issues that never got a PR (closed mid-delivery, or found already fixed). remove_workspace
+# deletes only local branches and watch_closed_prs handles only closed PRs, so these stayed on GitHub. One with
+# changes outside .adlc/ is archived as adlc-closed/<n>-issue-<date> (as a closed PR's branch is); one with only
+# run records is deleted. A branch with any PR (open, merged or closed) is left to the PR's own handling.
+prune_closed_branches() {
+  local branch n state prs code new
+  for branch in $(gh api "repos/$R/git/matching-refs/heads/adlc/" --paginate --jq '.[].ref | sub("^refs/heads/"; "")' 2>/dev/null); do
+    [[ $branch =~ ^adlc/([0-9]+)- ]] || continue
+    n=${BASH_REMATCH[1]}
+    is_running "$n" && continue
+    state=$(gh issue view "$n" -R "$R" --json state --jq .state 2>/dev/null) || continue
+    [ "$state" = CLOSED ] || continue
+    prs=$(gh pr list -R "$R" --head "$branch" --state all --json number --jq length 2>/dev/null) || continue
+    [ "$prs" = 0 ] || continue
+    code=$(gh api "repos/$R/compare/$(default_branch)...$branch" \
+             --jq '[.files[]?.filename | select(startswith(".adlc/") | not)] | length' 2>/dev/null) || continue
+    if [ "$code" = 0 ]; then
+      if gh api -X DELETE "repos/$R/git/refs/heads/$branch" >/dev/null 2>&1; then
+        log "#$n closed without a PR: deleted its branch $branch (only run records)"
+      else log "WARN: #$n closed without a PR, but its branch $branch could not be deleted (retrying next cycle)"; continue; fi
+    else
+      new="adlc-closed/$n-issue-$(date -u +%Y%m%d)"
+      if gh api -X POST "repos/$R/branches/$branch/rename" -f new_name="$new" >/dev/null 2>&1; then
+        log "#$n closed without a PR: its branch $branch (changes in $code file(s) outside .adlc/) archived as $new"
+      else log "WARN: #$n closed without a PR, but its branch $branch could not be archived as $new (retrying next cycle)"; continue; fi
+    fi
+    git -C "$REPO_DIR" update-ref -d "refs/remotes/origin/$branch" >/dev/null 2>&1 || true
+  done
+}
 cleanup() {
   local wt n state envs
   for wt in "$RUNS_DIR"/*/; do
@@ -1143,6 +1172,7 @@ cleanup() {
     down_issue_envs "$n"
     log "#$n closed: removed its leftover test environments ($envs)"
   done
+  prune_closed_branches
   stop_idle_envs
   git -C "$REPO_DIR" worktree prune >/dev/null 2>&1 || true
   ledger_old_run_logs

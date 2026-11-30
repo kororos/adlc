@@ -253,6 +253,7 @@ const TUTS = [
     { t: "Do your owner tasks", w: "GitHub issue", b: "<span class='lbl c-owner'>adlc:owner</span> Accounts, credentials, infrastructure, sign-offs. Each says where to run what, with the exact commands to paste (absolute paths, a check at the end). Do the task, check its acceptance criteria, close the issue: what it blocked starts by itself." },
     { t: "Triage new issues", w: "dashboard → Needs you", b: "Flaky tests, regressions and spikes opened by agents have no pipeline state. <b>Start</b> puts one in the queue, <b>Run next</b> puts it first; close it on GitHub to drop it." },
     { t: "Redo an issue from scratch", w: "GitHub PR", b: "Close its agent PR without merging. The poller archives the branch as <code>adlc-closed/&lt;n&gt;-pr&lt;PR&gt;</code>, removes the workspace and requeues the issue; the next run starts from the current main." },
+    { t: "Drop an issue before it has a PR", w: "GitHub issue", b: "Close the issue. Within about 10 minutes the poller removes its workspace and its branch on GitHub: deleted when it holds only run records, archived as <code>adlc-closed/&lt;n&gt;-issue-&lt;date&gt;</code> when it has code." },
   ] },
   { id: "ci", title: "Add a CI-only host", when: "When CI and agents compete for CPU · about an hour", steps: [
     { t: "Create the VM", w: "hypervisor", b: "On a different physical host: 8 vCPU (6 if the host has ≤ 8 cores), 24 GB RAM fully reserved, 150 GB SSD, hardware virtualisation exposed to the guest (for <code>/dev/kvm</code>), Ubuntu LTS with Docker CE. Outbound internet only; no inbound ports." },
@@ -461,6 +462,10 @@ const FIXES = [
     "The job reads the runner variable without `format()`, so it asks for the literal label `adlc-group-{0}`, which no runner has. Or the registrars are older and don't add group labels yet. While another PR's checks run, a queued job of the next PR is expected: the log says `CI order: running the checks of PR #<n> to the end`.",
     ["Check the job's labels on GitHub: `adlc-group-{0}` means its workflow needs `format()` (see the stack templates).", "Update the registrars on every CI host.", "To let all PRs share the runners, switch off Health → Automation → One PR's checks at a time; to drop the labels, remove `adlc-group-{0}` from the variables and re-run the jobs."],
     "adlc logs <slug> ci | grep 'CI order'\nadlc up <slug>   # on every CI host\ngh variable set ADLC_TEST_RUNS_ON -R <owner>/<repo> --body '[\"self-hosted\",\"adlc-test\"]'"],
+  ["PRs", "A closed issue's adlc/<n>-… branch stays on GitHub",
+    "It never got a PR (closed mid-delivery, or found already fixed). Older runners removed only the local branch; current ones delete it (only run records) or archive it as adlc-closed/<n>-issue-<date> (code) within about 10 minutes of the close.",
+    ["Update the runner.", "Or delete it by hand."],
+    "adlc up <slug>\ngh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<branch>"],
   ["Dashboard", "An action says the control service isn't answering",
     "Dashboard and CLI actions go to the project's control container (adlc-<slug>-control), which applies them at once. It's stopped or crashed. A runner from before the control service has no socket: then the dashboard queues the action for the poller instead (the notice says queued).",
     ["Read its log.", "Start it (running deliveries aren't affected)."],
