@@ -38,7 +38,8 @@ export function PauseControl({ slug, paused, pending }: { slug: string; paused: 
   const mine = pending.filter((r) => r.action === "pause" || r.action === "resume")
   const waiting = mine.length > 0 || m.isPending
   const next = paused ? "resume" : "pause"
-  // The poller applies requests within seconds; two minutes means it isn't seeing them.
+  // Only a request file left for an older runner (no control service) is pending; two minutes means its
+  // poller isn't seeing them.
   const stuck = mine.some((r) => now - new Date(r.at).getTime() > 120_000)
   return (
     <div className="flex items-center gap-2">

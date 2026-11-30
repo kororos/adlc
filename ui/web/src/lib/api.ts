@@ -1,5 +1,6 @@
 // Typed access to the dashboard server. Everything is same-origin; actions send the
 // x-adlc-request header the server requires (CSRF protection).
+import { notify } from "@/components/action-toast"
 
 export type QueueState = "owner" | "ready" | "queued" | "in-progress" | "pr-open" | "needs-info" | "blocked" | "needs-human-review"
 
@@ -266,8 +267,25 @@ async function request<T>(method: "GET" | "POST", url: string, body?: unknown): 
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) throw new ApiError(res.status, data.error ?? res.statusText)
+  if (!res.ok) throw new ApiError(res.status, data.error ?? (Array.isArray(data.messages) ? data.messages.join("\n") : undefined) ?? res.statusText)
   return data as T
+}
+
+// What the control service answers: the action applied (ok) or not, with its log lines and the new state.
+// queued: an older runner without a control service got a request file instead.
+export type ActionResult = { ok: boolean; action?: string; messages?: string[]; queued?: boolean; state?: { paused: boolean; settings: Setting[] } }
+async function runAction(slug: string, action: ProjectAction): Promise<ActionResult> {
+  try {
+    const r = await request<ActionResult>("POST", `/api/projects/${slug}/actions`, { action })
+    const text = r.messages?.join("\n") || (r.ok ? "Done" : "Not done")
+    notify(r.queued ? "queued" : r.ok ? "ok" : "error", text)
+    if (!r.ok) throw new ApiError(422, text)
+    return r
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) throw e
+    notify("error", e instanceof Error ? e.message : String(e))
+    throw e
+  }
 }
 
 export const api = {
@@ -281,7 +299,7 @@ export const api = {
   disk: () => request<Disk | null>("GET", "/api/disk"),
   hosts: () => request<Host[]>("GET", "/api/hosts"),
   version: () => request<{ commit: string | null }>("GET", "/api/version"),
-  action: (slug: string, action: ProjectAction) => request<{ ok: true }>("POST", `/api/projects/${slug}/actions`, { action }),
+  action: (slug: string, action: ProjectAction) => runAction(slug, action),
 }
 
 export const queryKeys = {

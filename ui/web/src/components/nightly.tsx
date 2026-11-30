@@ -13,7 +13,7 @@ function RunBadge({ last }: { last: NonNullable<Nightly["last"]> }) {
 }
 
 // The project's nightly workflow (full e2e, Android, audit…): its latest run, and "Run now", which asks the
-// runner to start it (applied within a minute). A failed nightly opens a regression issue, as on schedule.
+// control service to start it at once. A failed nightly opens a regression issue, as on schedule.
 export function NightlyCard({ p }: { p: Project }) {
   const qc = useQueryClient()
   const m = useMutation({

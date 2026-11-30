@@ -187,7 +187,7 @@ prioritize() { # prioritize <n>
   if [[ $labels == *,type:epic,* ]]; then
     gh label create "$PRIORITY_LABEL" -R "$R" --color B60205 --description "Run this issue next (ADLC dashboard)" >/dev/null 2>&1 || true
     label "$n" "" "$PRIORITY_LABEL"
-    log "#$n (epic): its sub-issues run next (from the dashboard), in their own order and dependencies"
+    log "#$n (epic): its sub-issues run next ($ACTION_FROM), in their own order and dependencies"
     return 0
   fi
   case $labels in *,adlc:owner,*|*,owner-task,*) log "WARN: run next: #$n is not agent work"; return 0 ;; esac
@@ -196,7 +196,7 @@ prioritize() { # prioritize <n>
     if rework_now "$n"; then
       gh label create "$PRIORITY_LABEL" -R "$R" --color B60205 --description "Run this issue next (ADLC dashboard)" >/dev/null 2>&1 || true
       label "$n" "" "$PRIORITY_LABEL"
-      log "#$n: run next (from the dashboard): its PR's rework goes first"
+      log "#$n: run next ($ACTION_FROM): its PR's rework goes first"
       return 0
     fi
   fi
@@ -211,9 +211,9 @@ prioritize() { # prioritize <n>
   if [[ $labels == *,adlc:queued,* ]]; then label "$n" adlc:queued adlc:ready
   elif [[ $labels != *,adlc:ready,* ]]; then label "$n" "" adlc:ready; fi      # an issue to triage: start it
   label "$n" "" "$PRIORITY_LABEL"
-  log "#$n: run next (from the dashboard); it starts when a run slot is free"
+  log "#$n: run next ($ACTION_FROM); it starts when a run slot is free"
 }
-deprioritize() { label "$1" "$PRIORITY_LABEL" ""; log "#$1: back to the normal order (from the dashboard)"; }
+deprioritize() { label "$1" "$PRIORITY_LABEL" "" && log "#$1: back to the normal order ($ACTION_FROM)"; }
 # "Start" on an issue to triage (opened by an agent or the nightly, no pipeline state yet): into the
 # pipeline as ready, or queued while it has open blockers.
 start_issue() { # start_issue <n>
@@ -226,7 +226,7 @@ start_issue() { # start_issue <n>
   case $labels in *,adlc:ready,*|*,adlc:queued,*|*,adlc:in-progress,*|*,adlc:pr-open,*|*,adlc:blocked,*|*,adlc:needs-info,*|*,adlc:needs-human-review,*)
     log "WARN: start: #$n is already in the pipeline"; return 0 ;;
   esac
-  enter_pipeline "$n" "from the dashboard"
+  enter_pipeline "$n" "$ACTION_FROM"
 }
 # Into the pipeline: ready, or queued while it has open blockers.
 enter_pipeline() { # enter_pipeline <n> <why>
@@ -393,7 +393,7 @@ launch_ready() {
 }
 
 # ── Automation switches ──────────────────────────────────────────────────────
-# Live overrides in state/settings/<key> (written from the dashboard, or `adlc train`) win over the
+# Live overrides in state/settings/<key> (written by adlc-ctl: the dashboard, `adlc set`) win over the
 # project's adlc.yaml, which wins over the default. state/settings.json shows the effective values.
 SETTINGS_DIR="$STATE_DIR/settings"
 # key|adlc.yaml path|default|allowed values
@@ -436,7 +436,8 @@ write_settings() {
       --arg project "$(norm_value "$(cfg_raw "$path" "$default")")" --arg allowed "$allowed" \
       '{key:$key, value:$value, source:$source, project:$project, allowed:($allowed | split(" "))}')")
   done <<<"$SETTINGS"
-  printf '%s\n' "${out[@]}" | jq -s '{settings:.}' >"$STATE_DIR/settings.json.tmp" 2>/dev/null && mv "$STATE_DIR/settings.json.tmp" "$STATE_DIR/settings.json"
+  local tmp; tmp=$(mktemp "$STATE_DIR/.settings.XXXXXX") || return 0   # the poller and adlc-ctl both write it
+  printf '%s\n' "${out[@]}" | jq -s '{settings:.}' >"$tmp" 2>/dev/null && mv -f "$tmp" "$STATE_DIR/settings.json" || rm -f "$tmp"
 }
 
 # ── Failed checks go back to the agent ───────────────────────────────────────
@@ -938,11 +939,11 @@ run_nightly() {
   case $trigger in
     repository_dispatch)
       if err=$(gh api "repos/$R/dispatches" -f event_type="$NIGHTLY_EVENT" 2>&1 >/dev/null); then
-        log "nightly: started $wf (from the dashboard)"; date -u +%FT%TZ >"$STATE_DIR/nightly_requested"
+        log "nightly: started $wf ($ACTION_FROM)"; date -u +%FT%TZ >"$STATE_DIR/nightly_requested"
       else log "WARN: nightly: could not start $wf: ${err:-unknown error}"; fi ;;
     workflow_dispatch)
       if err=$(gh workflow run "$wf" -R "$R" --ref "$(default_branch)" 2>&1 >/dev/null); then
-        log "nightly: started $wf (from the dashboard)"; date -u +%FT%TZ >"$STATE_DIR/nightly_requested"
+        log "nightly: started $wf ($ACTION_FROM)"; date -u +%FT%TZ >"$STATE_DIR/nightly_requested"
       elif [[ $err == *"403"* || $err == *"Resource not accessible"* ]]; then
         log "WARN: nightly: the agents' token can't start workflows (Actions is read-only). Add 'repository_dispatch: { types: [$NIGHTLY_EVENT] }' under 'on:' in $wf"
       else log "WARN: nightly: could not start $wf: $err"; fi ;;
@@ -970,40 +971,51 @@ write_snapshot() {
   adlc-queue --snapshot "$STATE_DIR/github.json" 2>>"$LOG_DIR/poller.snapshot.err" \
     || log "WARN: dashboard snapshot failed (see logs/poller.snapshot.err)"
 }
+# One control action, from the dashboard (adlc-control), the CLI (adlc-ctl) or a request file left by an
+# older dashboard: pause, resume, run_nightly, <switch>:<value|default>, prioritize|deprioritize|start:<n>.
+# Problems are logged as WARN (adlc-ctl reports those as a failed action); unknown actions fail.
+ACTION_FROM=${ADLC_ACTION_FROM:-from the dashboard}
+apply_action() { # apply_action <action>
+  local action=$1
+  case $action in
+    pause)  touch "$STATE_DIR/paused"; log "paused ($ACTION_FROM)" ;;
+    resume) rm -f "$STATE_DIR/paused"; log "resumed ($ACTION_FROM)" ;;
+    run_nightly) run_nightly ;;
+    prioritize:[0-9]*) prioritize "${action#*:}" ;;
+    deprioritize:[0-9]*) deprioritize "${action#*:}" ;;
+    start:[0-9]*) start_issue "${action#*:}" ;;
+    *:*)
+      local key=${action%%:*} value=${action#*:} def
+      def=$(setting_def "$key")
+      if [ -z "$def" ]; then log "WARN: unknown switch '$key' (one of: $(cut -d'|' -f1 <<<"$SETTINGS" | paste -sd' ' -))"; return 1
+      elif [ "$value" = default ]; then rm -f "$SETTINGS_DIR/$key"; log "$key: back to the project setting, now $(setting "$key") ($ACTION_FROM)"
+      elif [[ " $(cut -d'|' -f4 <<<"$def") " == *" $value "* ]]; then
+        mkdir -p "$SETTINGS_DIR"; echo "$value" >"$SETTINGS_DIR/$key"; log "$key: $value ($ACTION_FROM)"
+      else log "WARN: $key can't be '$value' (one of: $(cut -d'|' -f4 <<<"$def"), default)"; return 1; fi
+      write_settings ;;
+    *) log "WARN: unknown action '$action'"; return 1 ;;
+  esac
+}
 apply_ui_requests() {
   local f action
   [ -d "$UI_REQUESTS" ] || return 0
   for f in "$UI_REQUESTS"/*.json; do
     [ -e "$f" ] || continue
     action=$(jq -r '.action // ""' "$f" 2>/dev/null)
-    case $action in
-      pause)  touch "$STATE_DIR/paused"; log "paused from the dashboard" ;;
-      resume) rm -f "$STATE_DIR/paused"; log "resumed from the dashboard" ;;
-      run_nightly) run_nightly ;;
-      prioritize:[0-9]*) prioritize "${action#*:}" ;;
-      deprioritize:[0-9]*) deprioritize "${action#*:}" ;;
-      start:[0-9]*) start_issue "${action#*:}" ;;
-      *:*)
-        local key=${action%%:*} value=${action#*:} def
-        def=$(setting_def "$key")
-        if [ -z "$def" ]; then log "WARN: ignored dashboard request '$action' (unknown setting)"
-        elif [ "$value" = default ]; then rm -f "$SETTINGS_DIR/$key"; log "$key: back to the project setting (from the dashboard)"
-        elif [[ " $(cut -d'|' -f4 <<<"$def") " == *" $value "* ]]; then
-          mkdir -p "$SETTINGS_DIR"; echo "$value" >"$SETTINGS_DIR/$key"; log "$key: $value (from the dashboard)"
-        else log "WARN: ignored dashboard request '$action' (value not allowed)"; fi
-        write_settings ;;
-      *)      log "WARN: ignored dashboard request '$action' ($(basename "$f"))" ;;
-    esac
+    apply_action "$action" || true
     rm -f "$f"
   done
 }
 
 # Wait for the next cycle, but apply dashboard requests (pause/resume) within ~5 seconds.
+# Between polls; an action that should take effect now (adlc-ctl: resume, start, run next, a switch)
+# leaves state/wake, and the next poll starts within seconds.
 nap() {
   local waited=0
   while [ "$waited" -lt "$POLL_INTERVAL" ]; do
-    sleep 5; waited=$((waited + 5))
+    sleep 2; waited=$((waited + 2))
     compgen -G "$UI_REQUESTS/*.json" >/dev/null && apply_ui_requests
+    [ -e "$STATE_DIR/wake" ] && { rm -f "$STATE_DIR/wake"; return; }
   done
 }
 
@@ -1203,6 +1215,9 @@ ensure_scope_labels() {
   gh label create adlc:verify-affected -R "$R" --color C5DEF5 \
     --description "ADLC: this issue's run tests only what it affects; CI runs the full suite (overrides verify_scope)" >/dev/null 2>&1 || true
 }
+
+# adlc-ctl loads this file for its functions (ADLC_POLLER_LIB=1) and stops here.
+[ "${ADLC_POLLER_LIB:-}" = 1 ] && return 0
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 ensure_dirs

@@ -57,7 +57,7 @@ const ABOUT: Record<SettingKey, { title: string; what: string; values: Record<st
   },
 }
 const SOURCE: Record<Setting["source"], string> = {
-  dashboard: "set here", env: "set on the dev server", "adlc.yaml": "from adlc.yaml", default: "default",
+  dashboard: "set live (here or adlc set)", env: "set on the dev server", "adlc.yaml": "from adlc.yaml", default: "default",
 }
 
 // The automation switches. Changes go to the runner as requests (like pause/resume) and apply within a
@@ -73,7 +73,7 @@ export function AutomationCard({ p }: { p: Project }) {
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><SlidersHorizontal className="size-4 text-primary" />Automation</CardTitle>
-        <CardDescription>Applied by the runner within a minute. They don't change adlc.yaml.</CardDescription>
+        <CardDescription>Applied at once; the same switches as <code>adlc set {p.slug}</code> and adlc.yaml's autonomy section. They don't change adlc.yaml.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
         {p.settings.map((s) => {

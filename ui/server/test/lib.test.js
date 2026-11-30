@@ -244,3 +244,30 @@ test("taskProgress counts implementer tasks done and running", async () => {
     JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "e", name: "Agent", input: { subagent_type: "adlc-core:build-runner", description: "Verify T3" } }] } })])
   assert.deepEqual(p, { done: ["T1", "T2"], running: ["T10"] })
 })
+
+test("controlRequest: answers, a missing socket, a stale socket", async () => {
+  const { controlRequest } = await import("../lib.js")
+  const http = await import("node:http")
+  const fs = await import("node:fs")
+  const os = await import("node:os")
+  const path = await import("node:path")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ctl-"))
+  const sock = path.join(dir, "control.sock")
+  assert.deepEqual(await controlRequest(sock, "GET", "/state"), { reached: false, error: "absent" })
+  const server = http.createServer((req, res) => {
+    let b = ""; req.on("data", (c) => { b += c }); req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true, echo: JSON.parse(b || "{}").action ?? null, method: req.method, url: req.url }))
+    })
+  })
+  await new Promise((r) => server.listen(sock, r))
+  const r = await controlRequest(sock, "POST", "/actions", { action: "pause" })
+  assert.equal(r.reached, true); assert.equal(r.status, 200)
+  assert.deepEqual(r.body, { ok: true, echo: "pause", method: "POST", url: "/actions" })
+  await new Promise((r) => server.close(r))
+  // a socket file left behind with nothing listening
+  fs.writeFileSync(sock, "")
+  const stale = await controlRequest(sock, "GET", "/state")
+  assert.equal(stale.reached, false); assert.notEqual(stale.error, "absent")
+  fs.rmSync(dir, { recursive: true, force: true })
+})

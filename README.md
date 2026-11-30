@@ -323,8 +323,15 @@ cd ~/adlc
 | `adlc shell <slug>` | bash inside the runner, with `gh` authenticated |
 | `adlc attach <slug>` | tmux with windows **rc** (Remote Control), **poller**, **deployer**, **shell** and your sessions (detach: Ctrl-b d) |
 | `adlc pause` / `resume <slug>` | stop/start launching new runs (running ones finish) |
-| `adlc logs <slug> [poller\|deployer\|rc\|egress\|ci\|hoststats\|run <n>]` | follow logs (Ctrl-C to stop; don't pipe into `tail`, they never end). `hoststats` (CI-only host) shows whether its stats reach the dashboard. `run <n>` shows the agent's narrative and cost for the latest run of issue n |
+| `adlc set <slug> [<switch> [<value>\|default]]` | list the automation switches with their value and where it comes from (set live, `adlc.yaml`, host env, default), or change one now; `default` goes back to `adlc.yaml` or the built-in default. The same switches as the dashboard's **Automation** card |
+| `adlc train <slug> [on\|dry-run\|off]` | show or switch the merge train (`adlc set <slug> merge_train …`) |
+| `adlc nightly <slug>` | run the nightly workflow now |
+| `adlc next <slug> <issue> [--undo]` | run an issue next (for an open PR that needs a rework, the rework goes first); `--undo` puts it back in the normal order |
+| `adlc start <slug> <issue>` | start an issue to triage: ready, or queued behind its open blockers |
+| `adlc logs <slug> [poller\|deployer\|rc\|control\|egress\|ci\|hoststats\|run <n>]` | follow logs (Ctrl-C to stop; don't pipe into `tail`, they never end). Dashboard and CLI actions appear in `poller` as `[control]` lines; `control` is the control service itself. `hoststats` (CI-only host) shows whether its stats reach the dashboard. `run <n>` shows the agent's narrative and cost for the latest run of issue n |
 | `adlc audit <slug>` | domains reached through the egress proxy and whether each is allowlisted |
+
+The dashboard's actions and these commands are the same thing: both run `adlc-ctl` in the project's **control** container (`adlc-<slug>-control`), which applies the action at once with the poller's own code and answers with what happened. `pause`, `set`, `next` and the rest print it (`✓`/`✗`) and exit 1 when the action didn't happen (e.g. "run next: #12 is blocked by 2 open issues"). A change that affects what runs next (resume, a switch, run next, start) wakes the poller, so it acts within seconds. Every switch can also be set in `adlc.yaml → autonomy`, which a live setting overrides until `adlc set <slug> <switch> default`.
 | `adlc restart <slug> [--force]` | restart the runner: reloads the ADLC **plugins** (commands, agents, skills) after `git pull`. The runner's **scripts** (poller, merge train, queue, CI registrar, Remote Control loop) are built into its image: load those with `adlc up <slug>` (pause and let running deliveries finish first). `restart` and `adlc doctor` warn when the image is older than the checkout. Refuses while delivery runs are active unless `--force` |
 | `adlc down <slug>` | stop the project (workspace, volumes and login are kept) |
 | `adlc doctor` | host checks: Docker, /dev/kvm, disk, secrets, whether each runner runs this checkout's scripts, and each project's CI roles, slots and test jobs at once on this host. Warns when the test runner would stop during Android jobs (too few slots) or when the running registrars use a different slot count than the config (`adlc up <slug>`) |
@@ -665,7 +672,7 @@ Below the changed lines, the re-approve comment also shows the **conflict resolu
 
 **Taking a PR out of the train:** add `adlc:hold` to it, request changes, or remove your approval.
 
-**Mode:** switch it live from the dashboard (a project's **Health** tab → **Automation**) or with `adlc train <slug> on|dry-run|off`. Neither takes a restart. You can also set a default in `adlc.yaml` (`autonomy.merge_train`) or as `ADLC_MERGE_TRAIN` in `/srv/adlc/config/<slug>.env`. The modes:
+**Mode:** switch it live from the dashboard (a project's **Health** tab → **Automation**) or with `adlc train <slug> on|dry-run|off` (same as `adlc set <slug> merge_train …`). Both apply at once, without a restart. You can also set a default in `adlc.yaml` (`autonomy.merge_train`) or as `ADLC_MERGE_TRAIN` in `/srv/adlc/config/<slug>.env`. The modes:
 - `dry-run` (default): decides and reports, but merges nothing,
 - `on`,
 - `off`.
@@ -749,7 +756,10 @@ adlc ui up --host adlc.example.com   # later: also answer to a name your reverse
 adlc ui host-token <host> [--rotate|--remove]   # a CI-only host's report token (see the CI-only host setup)
 ```
 - **LAN only by default.** To reach it from outside, publish it through your own reverse proxy over **HTTPS**, with that proxy's authentication in front, and add the name with `--host`. The token login and `SameSite=Strict` cookies stay on (the cookie is marked `Secure` when the proxy forwards HTTPS).
-- **Safe by construction:** the dashboard has no Docker socket and no GitHub or Claude credentials, and it reads project state and logs read-only. The only thing it accepts without a login is a CI-only host's stats report, checked against that host's own token and reduced to a few numbers. GitHub data comes from a snapshot the poller writes every minute. Pause and resume are requests the poller applies within a minute and logs.
+- **Safe by construction:** the dashboard has no Docker socket and no GitHub or Claude credentials, and it reads project state and logs read-only. The only thing it accepts without a login is a CI-only host's stats report, checked against that host's own token and reduced to a few numbers. GitHub data comes from a snapshot the poller writes every minute.
+- **Actions apply at once.** Pause, resume, the Automation switches, Run next, Start and Run nightly go to the project's control service (`adlc-<slug>-control`) over a unix socket in `$ADLC_ROOT/run/<slug>/`. It applies the action with the poller's own code and answers right away; the dashboard shows the result (or why it didn't happen) in a notice at the bottom right. The CLI's `adlc pause|resume|set|nightly|next|start` run the same code.
+  - Why a container of its own: it holds the agents' GitHub identity (labels, the nightly), and its socket is mounted only into the dashboard, so the agents in the runner can't reach it and change their own switches.
+  - A runner from before the control service (no socket yet) gets a request file, as before, which its poller applies within a minute; the notice says "queued". After `adlc up <slug>` actions apply at once.
 - Update it after `git -C ~/adlc pull` with `adlc ui up`. The sidebar shows the ADLC commit it runs (**ADLC `<sha>`**, linked to GitHub), so you can see whether it's up to date.
 
 | Situation | What you do |
@@ -971,6 +981,7 @@ Situations from real projects, with the steps that resolve them. The [Field Guid
 - **Publish fails with "findings at or above CRITICAL, or the scan failed".** Read the scan's `Total:` lines first. `CRITICAL: 0` plus `FATAL … failed to download vulnerability DB` means Trivy's database mirror failed: re-run the failed job. Real CRITICAL findings need a newer base image or package upgrade in the Dockerfile: open an issue for it.
 
 **Dashboard and access**
+- **A dashboard action says "the project's control service isn't answering", or `adlc pause` says "the control service … isn't running".** The control container (`adlc-<slug>-control`) is stopped or crashed. `adlc logs <slug> control` shows why; `adlc up <slug>` starts it. Running deliveries aren't affected. A runner from before the control service has no socket at all: then the dashboard queues the action for the poller (the notice says "queued") until you `adlc up <slug>`.
 - **The dashboard lacks something new, or the dev server seems to run old code.** `adlc restart` reloads only the plugins; the poller, queue, merge train and CI registrar are built into the runner image. `adlc doctor` says whether each runner's image is older than your checkout. To update: `adlc pause <slug>`, wait until `adlc status <slug>` shows no active run, then `cd ~/adlc && git pull && adlc up <slug> && adlc ui up && adlc resume <slug>`. A CI-only host needs `git pull && adlc up <slug>` too (its roles are remembered).
 - **A CI host is missing from Machines, or its tile says "No report".** The main host is sampled by the dashboard; a CI-only host shows up only once linked, and dims after 3 minutes without a report. On the CI host, `adlc logs <slug> hoststats`: 200 is fine, 401 means a wrong or rotated token (`adlc ui host-token <host>` on the main host, then `adlc ui report <url>` again), 000 means it can't reach the dashboard URL.
 - **The dashboard opens in Chrome but not in Safari (or not on another device).** DNS-rebind protection in your router (e.g. pfSense) drops `nip.io` answers that point to private IPs; Chrome's secure DNS bypasses the router, Safari uses it. Allow `nip.io` as a private domain in the router, or use your own name (`adlc ui up --host adlc.example.com`). Then flush the Mac's DNS cache: `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder`.

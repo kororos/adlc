@@ -86,6 +86,8 @@ Run lifecycle: fetch → `git worktree add runs/<n>` → agents work only there 
 ### Containers per project
 ```
 adlc-<slug>-runner   claude, gh, git, tmux; Remote Control + poller + pull-deployer; non-root (uid = host folder owner)
+adlc-<slug>-control  control API (adlc-control → adlc-ctl): the dashboard's and the CLI's actions, applied at once with the
+                     poller's code; agents' GitHub identity only; its socket ($ADLC_ROOT/run/<slug>) is mounted only into the dashboard
 adlc-<slug>-docker   Docker engine (DinD) with /dev/kvm; runs all test environments and the dev environment
   ├── run-<n>        postgres, redis, api, web/metro, emulator: own network, own ports, own DB
   ├── dev            the long-lived dev environment (compose, images from the registry)

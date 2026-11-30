@@ -27,10 +27,16 @@
 #   adlc shell <slug>                bash inside the runner (gh authenticated)
 #   adlc attach <slug>               attach to the runner's tmux (rc / poller / deployer / shell / sessions)
 #   adlc status [slug] [--all] [--disk]  runners, active runs, pause state, open work in order of precedence; --disk: Docker usage per engine (slow)
-#   adlc pause|resume <slug>         stop/start launching new delivery runs
-#   adlc logs <slug> [poller|deployer|rc|egress|ci|hoststats|run <issue>]
+#   adlc pause|resume <slug>         stop/start launching new delivery runs (running ones continue)
+#   adlc set <slug> [<switch> [<value>|default]]
+#                                    list the automation switches, or change one now (as the dashboard's
+#                                    Automation card; default = back to adlc.yaml / the built-in default)
+#   adlc train <slug> [on|dry-run|off]  show or switch the merge train (adlc set <slug> merge_train …)
+#   adlc nightly <slug>              run the nightly workflow now
+#   adlc next <slug> <issue> [--undo]  run an issue next (--undo: back to the normal order)
+#   adlc start <slug> <issue>        start an issue to triage (ready, or queued behind its blockers)
+#   adlc logs <slug> [poller|deployer|rc|control|egress|ci|hoststats|run <issue>]
 #   adlc audit <slug>                egress domains seen (to build the allowlist)
-#   adlc train <slug> [on|dry-run|off]  show or switch the merge train (approved agent PRs merged in order), live
 #   adlc restart <slug> [--force]    restart the runner: reloads the ADLC plugins and Remote Control
 #                                    (refuses while delivery runs are active unless --force)
 #   adlc down <slug>                 stop the runner (workspace and volumes are kept)
@@ -275,7 +281,7 @@ cmd_up() {
   fi
   [ -z "$ci_host" ] || die "--ci-host is only for a CI-only host (--ci-only)"
   mkdir -p "$ADLC_ROOT"/{config,cache,edge/dynamic} "$ADLC_ROOT/projects/$slug"/{repo,runs,state,sessions,logs/egress} \
-           "$ADLC_ROOT/ui/requests/$slug"
+           "$ADLC_ROOT/ui/requests/$slug" "$ADLC_ROOT/run/$slug"
   if [ ! -f "$f" ]; then
     [ -n "$repo" ] || die "first start needs --repo owner/name"
     set_cfg "$f" ADLC_SLUG "$slug"
@@ -560,7 +566,7 @@ cmd_ui() {
       done
       [ "$(id -u)" != 0 ] || die "run as the non-root owner of $ADLC_ROOT"
       docker network inspect adlc-edge >/dev/null 2>&1 || die "the edge proxy isn't running yet: start a project first (adlc up <slug>)"
-      mkdir -p "$ADLC_ROOT/ui/requests" "$ADLC_ROOT/ui/hosts" "$ADLC_ROOT/edge/dynamic"; chmod 700 "$ADLC_ROOT/ui"
+      mkdir -p "$ADLC_ROOT/ui/requests" "$ADLC_ROOT/ui/hosts" "$ADLC_ROOT/edge/dynamic" "$ADLC_ROOT/run"; chmod 700 "$ADLC_ROOT/ui"
       [ -s "$tokf" ] || { new_token "$tokf"; ok "login token created"; }
       set_cfg "$(edge_cfg)" ADLC_UI_HOSTS "$hosts"
       local host rule h; host=$(ui_host); rule="Host(\`$host\`)"
@@ -628,16 +634,48 @@ cmd_shell() {
   # shellcheck disable=SC2016  # expanded inside the container
   runner_exec "$1" bash -c 'cd "$ADLC_ROOT/projects/$ADLC_SLUG"; exec bash -l'
 }
-cmd_train() { # adlc train <slug> [on|dry-run|off]: show or switch the merge train, live (no restart)
-  need_slug "${1:-}"; local f="$ADLC_ROOT/projects/$1/state/settings/merge_train"
-  case ${2:-} in
-    on|dry-run|off) mkdir -p "$(dirname "$f")"; echo "$2" >"$f"; say "merge train: $2 (the poller picks it up within two minutes)" ;;
-    "") say "merge train: $(cat "$f" 2>/dev/null || echo "not set here (adlc.yaml autonomy.merge_train, else dry-run)")" ;;
-    *) die "usage: adlc train <slug> [on|dry-run|off]" ;;
-  esac
+# ── Control actions: the dashboard's, from the shell ──────────────────────────
+# Each runs adlc-ctl in the project's control container, the same code the dashboard's requests run, so
+# it applies at once and prints what happened (exit 1 when it didn't). --json prints adlc-ctl's result.
+ctl() { # ctl <slug> <action>
+  local slug=$1 action=$2 out rc json=${CTL_JSON:-}
+  load_cfg "$slug"; ! ci_only || die "'$slug' is a CI-only host here: run this on the main ADLC host"
+  out=$(compose "$slug" exec -T -e ADLC_ACTION_FROM="from the CLI" control adlc-ctl "$action" 2>/dev/null) && rc=0 || rc=$?
+  if [ -z "$out" ]; then
+    die "the control service of '$slug' isn't running (adlc up $slug starts it; adlc logs $slug control)"
+  fi
+  if [ -n "$json" ]; then printf '%s\n' "$out"; return "$rc"; fi
+  jq -r 'if .ok then (.messages[]? // empty | "  ✓ " + .) else (.messages[]? // empty | "  ✗ " + .) end' <<<"$out"
+  return "$rc"
 }
-cmd_pause()  { need_slug "$1"; touch "$ADLC_ROOT/projects/$1/state/paused"; say "paused: no new runs will start (running ones continue)"; }
-cmd_resume() { need_slug "$1"; rm -f "$ADLC_ROOT/projects/$1/state/paused"; say "resumed"; }
+need_issue() { [[ ${1:-} =~ ^[0-9]{1,7}$ ]] || die "usage: $2"; }
+cmd_pause()  { need_slug "${1:-}"; ctl "$1" pause && say "  no new runs will start; running ones continue"; }
+cmd_resume() { need_slug "${1:-}"; ctl "$1" resume; }
+cmd_nightly() { need_slug "${1:-}"; ctl "$1" run_nightly; }
+cmd_next() { # adlc next <slug> <issue> [--undo]
+  need_slug "${1:-}"; need_issue "${2:-}" "adlc next <slug> <issue> [--undo]"
+  case ${3:-} in --undo) ctl "$1" "deprioritize:$2" ;; "") ctl "$1" "prioritize:$2" ;; *) die "unknown option $3" ;; esac
+}
+cmd_start() { need_slug "${1:-}"; need_issue "${2:-}" "adlc start <slug> <issue>"; ctl "$1" "start:$2"; }
+cmd_set() { # adlc set <slug> [<switch> [<value>|default]]
+  local slug=${1:-} key=${2:-} value=${3:-} out
+  need_slug "$slug"
+  if [ -n "$value" ]; then
+    [[ $key =~ ^[a-z_]+$ && $value =~ ^[a-z0-9-]+$ ]] || die "usage: adlc set <slug> <switch> <value|default>"
+    ctl "$slug" "$key:$value"; return
+  fi
+  out=$(CTL_JSON=1 ctl "$slug" state) || exit 1
+  [ -z "$key" ] || jq -e --arg k "$key" '.state.settings | any(.key == $k)' <<<"$out" >/dev/null \
+    || die "unknown switch '$key' (adlc set $slug lists them)"
+  jq -r --arg k "$key" '.state.paused as $p
+    | (if $k == "" then "  paused: \($p)" else empty end),
+      (.state.settings[] | select($k == "" or .key == $k)
+       | "  \(.key): \(.value)   (\(if .source == "dashboard" then "set live" elif .source == "adlc.yaml" then "adlc.yaml" elif .source == "env" then "host env" else "default" end); one of: \(.allowed | join(" ")), default)")' <<<"$out"
+}
+cmd_train() { # adlc train <slug> [on|dry-run|off]: the merge_train switch
+  need_slug "${1:-}"
+  case ${2:-} in on|dry-run|off) cmd_set "$1" merge_train "$2" ;; "") cmd_set "$1" merge_train ;; *) die "usage: adlc train <slug> [on|dry-run|off]" ;; esac
+}
 
 cmd_status() {
   # adlc status [slug] [--all] [--disk]: --all lists the whole queue; --disk adds per-engine Docker usage
@@ -714,6 +752,7 @@ cmd_logs() {
   local d="$ADLC_ROOT/projects/$slug/logs"
   case $what in
     poller|deployer|rc) tail -n 100 -f "$d/$what.log" ;;
+    control) load_cfg "$slug"; compose "$slug" logs -f --tail 100 control ;;
     egress) tail -n 100 -f "$d/egress/access.log" ;;
     ci) load_cfg "$slug"
         # shellcheck disable=SC2046  # one service per word
@@ -766,11 +805,15 @@ main() {
     shell) cmd_shell "${1:-}" ;;
     status) cmd_status "$@" ;;
     pause) cmd_pause "${1:-}" ;;
-    train) cmd_train "${1:-}" "${2:-}" ;;
     resume) cmd_resume "${1:-}" ;;
+    set) cmd_set "$@" ;;
+    train) cmd_train "${1:-}" "${2:-}" ;;
+    nightly) cmd_nightly "${1:-}" ;;
+    next) cmd_next "$@" ;;
+    start) cmd_start "$@" ;;
     logs) cmd_logs "$@" ;;
     audit) cmd_audit "${1:-}" ;;
-    help|-h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+    help|-h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" ;;
     *) die "unknown command '$c' (adlc help)" ;;
   esac
 }

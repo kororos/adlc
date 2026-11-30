@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# adlc-ctl: apply one control action now and print the result as one JSON line. The dashboard reaches it
+# through the control service (adlc-control), the CLI through `adlc pause|resume|set|nightly|next|start`
+# (docker exec in the control container). It loads the poller's own functions, so all three apply an
+# action the same way, and wakes the poller so it acts on it within seconds.
+#
+#   adlc-ctl state                            {"ok":true,"state":{paused, settings}}
+#   adlc-ctl <action>                         pause | resume | run_nightly | <switch>:<value|default>
+#                                             | prioritize:<n> | deprioritize:<n> | start:<n>
+#   → {"ok":bool,"action":…,"messages":[…],"state":{…}}; exit 0 when ok, 1 when not, 2 on bad usage.
+# ADLC_ACTION_FROM ("from the dashboard", "from the CLI") goes into the log lines.
+set -uo pipefail
+ADLC_POLLER_LIB=1
+# shellcheck source=adlc-poller
+source /usr/local/bin/adlc-poller
+ADLC_COMPONENT=control
+ACTION_FROM=${ADLC_ACTION_FROM:-from the CLI}
+
+state_json() {
+  write_settings
+  jq -c --argjson paused "$([ -e "$STATE_DIR/paused" ] && echo true || echo false)" \
+    '{paused: $paused, settings: (.settings // [])}' "$STATE_DIR/settings.json" 2>/dev/null \
+    || jq -cn --argjson paused "$([ -e "$STATE_DIR/paused" ] && echo true || echo false)" '{paused: $paused, settings: []}'
+}
+
+action=${1:-}
+case $action in
+  ""|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  state) jq -cn --argjson state "$(state_json)" '{ok: true, state: $state}'; exit 0 ;;
+esac
+[[ $action =~ ^(pause|resume|run_nightly|[a-z_]+:[a-z0-9-]+|(prioritize|deprioritize|start):[0-9]{1,7})$ ]] || {
+  jq -cn --arg a "$action" '{ok: false, action: $a, messages: ["unknown action"]}'; exit 2; }
+
+mkdir -p "$STATE_DIR" "$LOG_DIR"
+# One action at a time; its log lines go to the caller and to the poller's log, where the poller's own are.
+exec 9>"$STATE_DIR/.control.lock"
+flock -w 60 9 || { jq -cn --arg a "$action" '{ok: false, action: $a, messages: ["another action is still running; try again"]}'; exit 1; }
+msgs=$(apply_action "$action" 2>&1); rc=$?
+[ -z "$msgs" ] || printf '%s\n' "$msgs" | tee -a "$LOG_DIR/poller.log" >&2
+ok=true
+[ "$rc" = 0 ] && ! grep -qE '(WARN|ERROR|FATAL):' <<<"$msgs" || ok=false
+[ "$ok" = true ] && touch "$STATE_DIR/wake"
+jq -cn --arg a "$action" --argjson ok "$ok" --argjson state "$(state_json)" \
+  --arg msgs "$(sed -E 's/^[0-9TZ:-]+ \[[a-z-]+\] //; s/^(WARN|ERROR): //' <<<"$msgs")" \
+  '{ok: $ok, action: $a, messages: ($msgs | split("\n") | map(select(length > 0))), state: $state}'
+[ "$ok" = true ]

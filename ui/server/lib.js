@@ -1,6 +1,7 @@
 // Pure helpers: reading the runner's files and turning `claude -p` stream-json into a narrative.
 import fs from "node:fs"
 import path from "node:path"
+import http from "node:http"
 
 export const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/
 export const RUN_FILE_RE = /^(\d+)-(\d{8}T\d{6}Z)\.jsonl$/
@@ -421,4 +422,31 @@ export function taskProgress(lines) {
   }
   const byNum = (a, b) => Number(a.slice(1)) - Number(b.slice(1))
   return { done: [...done].sort(byNum), running: [...running].filter((t) => !done.has(t)).sort(byNum) }
+}
+
+// ── Control service ──────────────────────────────────────────────────────────
+// One request to a project's control service (adlc-control) over its unix socket. When it answered:
+// { reached: true, status, body }. Otherwise { reached: false, error }: "absent" when there's no socket
+// (a runner from before the control service), "not running" when nothing listens on it, else the reason.
+export function controlRequest(socketPath, method, urlPath, body, timeoutMs = 130_000) {
+  return new Promise((resolve) => {
+    if (!fs.existsSync(socketPath)) return resolve({ reached: false, error: "absent" })
+    const data = body === undefined ? undefined : JSON.stringify(body)
+    const req = http.request({ socketPath, method, path: urlPath, timeout: timeoutMs,
+      headers: data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {} }, (res) => {
+      let buf = ""
+      res.setEncoding("utf8")
+      res.on("data", (c) => { buf += c })
+      res.on("end", () => {
+        let parsed = null
+        try { parsed = JSON.parse(buf) } catch { /* not JSON */ }
+        resolve({ reached: true, status: res.statusCode, body: parsed })
+      })
+    })
+    req.on("timeout", () => req.destroy(Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })))
+    req.on("error", (e) => resolve({ reached: false,
+      error: e.code === "ENOENT" ? "absent" : e.code === "ECONNREFUSED" ? "not running" : e.code === "ETIMEDOUT" ? "timed out" : e.message }))
+    if (data) req.write(data)
+    req.end()
+  })
 }

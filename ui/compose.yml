@@ -1,7 +1,9 @@
 # ADLC dashboard (adlc ui up). One per dev server, for all projects.
 # It sits only on the edge proxy's internal network (no internet), reads config, project state and
-# logs read-only, and can write nothing but its own folder (login token, action requests that the
-# projects' pollers apply). No Docker socket, no GitHub or Claude credentials.
+# logs read-only, and can write nothing but its own folder (login token, host reports). Actions go to each
+# project's control service over its socket ($ADLC_ROOT/run/<slug>/control.sock), which applies them at
+# once; an older runner without one gets a request file its poller applies. No Docker socket, no GitHub or
+# Claude credentials.
 name: adlc-ui
 
 services:
@@ -20,6 +22,7 @@ services:
       - ${ADLC_ROOT}/config:/data/config:ro
       - ${ADLC_ROOT}/projects:/data/projects:ro
       - ${ADLC_ROOT}/ui:/data/ui
+      - ${ADLC_ROOT}/run:/data/run           # the projects' control sockets
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

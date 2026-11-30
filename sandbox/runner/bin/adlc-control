@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+// adlc-control: the project's control API for the dashboard. Runs in its own container (control), not in
+// the runner, so the agents can't reach it; it listens on a unix socket that only the dashboard mounts
+// ($ADLC_ROOT/run/<slug>/control.sock). Each request runs adlc-ctl, which applies the action at once with
+// the poller's own functions, and answers with its result:
+//   GET  /state                          {"ok":true,"state":{paused, settings}}
+//   POST /actions {"action": "…"}        {"ok":bool,"action","messages":[…],"state":{…}}
+//   GET  /healthz                        ok
+"use strict"
+const fs = require("node:fs")
+const http = require("node:http")
+const path = require("node:path")
+const { execFile } = require("node:child_process")
+
+const SOCKET = process.env.ADLC_CONTROL_SOCKET
+if (!SOCKET) { console.error("adlc-control: ADLC_CONTROL_SOCKET not set"); process.exit(1) }
+const ACTION_RE = /^(pause|resume|run_nightly|[a-z_]+:[a-z0-9-]+|(prioritize|deprioritize|start):[0-9]{1,7})$/
+const log = (msg) => console.error(`${new Date().toISOString().replace(/\.\d+Z$/, "Z")} [control] ${msg}`)
+
+// adlc-ctl prints one JSON line; exit 0 (done) and 1 (not done) both carry a result.
+function ctl(args, from) {
+  return new Promise((resolve) => {
+    execFile("adlc-ctl", args, { timeout: 120_000, maxBuffer: 1 << 20, env: { ...process.env, ADLC_ACTION_FROM: from } },
+      (err, stdout) => {
+        const line = String(stdout).trim().split("\n").pop()
+        try { return resolve({ status: 200, body: JSON.parse(line) }) } catch { /* no result */ }
+        const why = err?.killed ? "timed out" : err ? `failed (${err.code ?? err.signal})` : "printed no result"
+        log(`adlc-ctl ${args.join(" ")} ${why}`)
+        resolve({ status: 500, body: { ok: false, messages: [`the action ${why}`] } })
+      })
+  })
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const parts = []
+    req.on("data", (c) => { size += c.length; if (size > 4096) { reject(new Error("too large")); req.destroy() } else parts.push(c) })
+    req.on("end", () => resolve(Buffer.concat(parts).toString("utf8")))
+    req.on("error", reject)
+  })
+}
+
+const server = http.createServer(async (req, res) => {
+  const send = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)) }
+  try {
+    if (req.method === "GET" && req.url === "/healthz") { res.writeHead(200); return res.end("ok") }
+    if (req.method === "GET" && req.url === "/state") { const r = await ctl(["state"], "from the dashboard"); return send(r.status, r.body) }
+    if (req.method === "POST" && req.url === "/actions") {
+      let action
+      try { action = String(JSON.parse(await readBody(req)).action ?? "") } catch { return send(400, { ok: false, messages: ["bad request"] }) }
+      if (!ACTION_RE.test(action)) return send(400, { ok: false, action, messages: ["unknown action"] })
+      const r = await ctl([action], "from the dashboard")
+      return send(r.status, r.body)
+    }
+    send(404, { ok: false, messages: ["not found"] })
+  } catch (e) { log(`request failed: ${e.message}`); send(500, { ok: false, messages: ["internal error"] }) }
+})
+
+fs.mkdirSync(path.dirname(SOCKET), { recursive: true })
+try { fs.unlinkSync(SOCKET) } catch { /* not there */ }
+server.listen(SOCKET, () => {
+  fs.chmodSync(SOCKET, 0o660)
+  log(`listening on ${SOCKET}`)
+})
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => server.close(() => process.exit(0)))

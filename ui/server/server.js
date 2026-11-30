@@ -1,10 +1,11 @@
 // ADLC dashboard server.
 //
 // Reads the runners' files READ-ONLY (state, logs, the GitHub snapshot the poller writes) and
-// never holds GitHub or Claude credentials or the Docker socket. The only thing it writes is a
-// request file (pause/resume) that the project's poller applies and logs.
+// never holds GitHub or Claude credentials or the Docker socket. Actions (pause, switches, run next…)
+// go to each project's control service over its unix socket, which applies them at once; an older
+// runner without one gets a request file its poller applies.
 //
-//   ADLC_DATA        /data: config/ (ro), projects/ (ro), ui/ (requests, token)
+//   ADLC_DATA        /data: config/ (ro), projects/ (ro), ui/ (request files, token), run/<slug>/control.sock
 //   ADLC_UI_TOKEN    login token file (default $ADLC_DATA/ui/token), created by `adlc ui`
 //   ADLC_UI_HOSTS    extra Host names allowed for actions, e.g. adlc.example.com (reverse proxy)
 //   PORT             default 8080
@@ -16,7 +17,7 @@ import readline from "node:readline"
 import { fileURLToPath } from "node:url"
 import Fastify from "fastify"
 import fastifyStatic from "@fastify/static"
-import { COMPONENTS, HOST_RE, RUN_FILE_RE, SLUG_RE, commandLog, repeatedSince, runPhase, cpuPct, currentStep, taskProgress, eventsFromLine, jobProgress, hostReport, ledgerSummaries, memInfo, mtime, parseEnv, procStat, readJson, runSummary, runTotals, stripAnsi, tailLines } from "./lib.js"
+import { COMPONENTS, HOST_RE, controlRequest, RUN_FILE_RE, SLUG_RE, commandLog, repeatedSince, runPhase, cpuPct, currentStep, taskProgress, eventsFromLine, jobProgress, hostReport, ledgerSummaries, memInfo, mtime, parseEnv, procStat, readJson, runSummary, runTotals, stripAnsi, tailLines } from "./lib.js"
 
 const DATA = process.env.ADLC_DATA ?? "/data"
 const TOKEN_FILE = process.env.ADLC_UI_TOKEN ?? path.join(DATA, "ui", "token")
@@ -473,19 +474,29 @@ app.get("/api/projects/:slug/runs/totals", async (req, reply) => {
   return runTotals([...onDisk, ...ledgerSummaries(ledger, new Set(onDisk.map((r) => r.file)))])
 })
 
+// Actions go to the project's control service (adlc-control, its own container), which applies them at once
+// and answers with the result: { ok, action, messages, state }. A runner from before the control service
+// has no socket: then the action becomes a request file its poller applies within a minute (202).
+const controlSocket = (slug) => path.join(DATA, "run", slug, "control.sock")
 app.post("/api/projects/:slug/actions", async (req, reply) => {
   const p = project(req.params.slug)
   if (!p) return reply.code(404).send({ error: "unknown project" })
   const action = String(req.body?.action ?? "")
   // Plus "run next" for one issue (the runner checks that it's open, agent work and not blocked).
   if (!ACTIONS.has(action) && !/^(prioritize|deprioritize|start):\d{1,7}$/.test(action)) return reply.code(400).send({ error: "unknown action" })
+  const r = await controlRequest(controlSocket(p.slug), "POST", "/actions", { action })
+  if (r.reached) {
+    req.log.info({ project: p.slug, action, ok: r.body?.ok }, "dashboard action applied")
+    return reply.code(r.status === 200 ? 200 : 502).send(r.body ?? { ok: false, messages: ["no answer from the control service"] })
+  }
+  if (r.error !== "absent") return reply.code(503).send({ ok: false, action, messages: [`the project's control service isn't answering (${r.error}): adlc up ${p.slug}`] })
   const dir = path.join(DATA, "ui", "requests", p.slug)
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, `${Date.now()}-${action}.json`)
   fs.writeFileSync(`${file}.tmp`, JSON.stringify({ action, at: new Date().toISOString(), from: req.ip }))
   fs.renameSync(`${file}.tmp`, file)
   req.log.info({ project: p.slug, action }, "dashboard action requested")
-  return reply.code(202).send({ ok: true, note: "the runner applies it within a minute" })
+  return reply.code(202).send({ ok: true, action, queued: true, messages: ["queued: this runner predates the control service, so it applies the change within a minute (adlc up to update)"] })
 })
 
 // ── Live streams (server-sent events) ────────────────────────────────────────

@@ -3,6 +3,7 @@ import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter } fr
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import "./index.css"
+import { ActionToasts } from "@/components/action-toast"
 import { AppSidebar } from "@/components/app-sidebar"
 import { RunLog } from "@/components/logs"
 import { TopBar } from "@/components/top-bar"
@@ -53,6 +54,7 @@ function Shell() {
           </div>
         </SidebarInset>
       </SidebarProvider>
+      <ActionToasts />
     </TooltipProvider>
   )
 }
