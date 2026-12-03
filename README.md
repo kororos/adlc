@@ -323,7 +323,7 @@ cd ~/adlc
 | `adlc shell <slug>` | bash inside the runner, with `gh` authenticated |
 | `adlc attach <slug>` | tmux with windows **rc** (Remote Control), **poller**, **deployer**, **shell** and your sessions (detach: Ctrl-b d) |
 | `adlc pause` / `resume <slug>` | stop/start launching new runs (running ones finish) |
-| `adlc set <slug> [<switch> [<value>\|default]]` | list the automation switches with their value and where it comes from (set live, `adlc.yaml`, host env, default), or change one now; `default` goes back to `adlc.yaml` or the built-in default. The same switches as the dashboard's **Automation** card |
+| `adlc set <slug> [<switch> [<value>\|default]]` | list the automation switches with their value and where it comes from (set live, `adlc.yaml`, host env, default), or change one now; `default` goes back to `adlc.yaml` or the built-in default. The same switches as the dashboard's **Automation** card. The model switches (`model_all`, `model_<step>`; the dashboard's **Models for new runs**) work the same way, and `adlc set <slug> models <model\|adlc\|default>` sets every step at once (see [Models](#models-adlcs-defaults-the-projects-choice-a-different-one-per-issue)) |
 | `adlc train <slug> [on\|dry-run\|off]` | show or switch the merge train (`adlc set <slug> merge_train …`) |
 | `adlc nightly <slug>` | run the nightly workflow now |
 | `adlc next <slug> <issue> [--undo]` | run an issue next (for an open PR that needs a rework, the rework goes first); `--undo` puts it back in the normal order |
@@ -583,11 +583,37 @@ Unattended: the poller runs the same command for each `adlc:ready` issue, in tha
 
 **Nightly checks on demand:** the dashboard's **Health → Nightly checks** card shows the nightly workflow's latest run (`adlc.yaml → ci.nightly_workflow`, default `nightly.yml`) and starts it with **Run now**. The runner sends a `repository_dispatch` event of type `adlc-nightly`: the agents' token can send that (Contents write) but can't start workflows directly (Actions is read-only). So the workflow needs `repository_dispatch: { types: [adlc-nightly] }` under `on:` (the `ci-workflows` template has it); until then the card says what to add. Never give a deploy workflow that trigger. A failed run opens a regression issue, as on schedule.
 
-### Models: defaults per project, a different choice per issue
+### Models: ADLC's defaults, the project's choice, a different one per issue
 
 Every agent has a default model in its definition (`plugins/*/agents/*.md`): Opus for product and architecture work (requirements-analyst, feature-architect, architecture-reviewer, backlog-planner, product-advisor), Sonnet for writing, testing and reviewing code (implementer, debugger, test-designer, qa-engineer, code-reviewer, security-reviewer, researcher), Haiku for running commands (build-runner, codebase-scout, release-manager). The delivery lead runs on `ADLC_LEAD_MODEL` (default `sonnet`; per project in `/srv/adlc/config/<slug>.env`, then `adlc up <slug>`).
 
-One issue can ask for different models in a `## ADLC models` section of its body, one `<key>: <model>` line each:
+A delivery run's models are decided when it starts. For each step, the first of these that names a model wins:
+
+1. **The issue:** a `## ADLC models` section in its body (trusted issues only): the agent's own name, then its step, then `all`.
+2. **The dashboard:** **Health → Models for new runs** (or `adlc set <slug> model_<step> <model>`): the step's own choice, then the one for every step.
+3. **The project:** `adlc.yaml → models:` (`<step>`, then `all`).
+4. **ADLC's default:** each agent's own model, with its escalations, and `ADLC_LEAD_MODEL` for the lead.
+
+`adlc` as the model at any level means ADLC's default for that step (e.g. the dashboard's "ADLC defaults" overrides a project's `models: { all: opus }`).
+
+**From the dashboard** (Health → **Models for new runs**, collapsed to a one-line summary): choose **One model for every step**, or switch to **Per step** to set a model for each step, with a row for every step not set. Each choice shows its **Default**, meaning what applies without it: adlc.yaml's or ADLC's model, e.g. "Default: opus (adlc.yaml)". Changes apply to runs that start after them; a running run keeps its models, and a rework is a new run. Going back to **One model for every step** drops the per-step choices. From the CLI:
+
+```
+adlc set <slug> models opus            # every step (the lead included); drops the steps' own choices
+adlc set <slug> models default         # back to adlc.yaml / ADLC's defaults
+adlc set <slug> model_design fable     # one step
+adlc set <slug> model_design default   # that step back to the project's
+```
+
+**In the project** (`adlc.yaml`), the default the dashboard shows:
+
+```yaml
+models:
+  all: sonnet        # every step not named, the lead included
+  design: opus
+```
+
+**In one issue**, a `## ADLC models` section of its body, one `<key>: <model>` line each:
 
 ```markdown
 ## ADLC models
@@ -595,8 +621,9 @@ design: fable
 build: sonnet
 ```
 
-| Key | Agents | Default |
+| Key | Agents | ADLC's default |
 |---|---|---|
+| `all` | every step below (issue and `adlc.yaml`; the dashboard's `models`/`model_all`) | |
 | `lead` | the delivery session (set by the poller as `--model`) | `ADLC_LEAD_MODEL` |
 | `understand` | codebase-scout, requirements-analyst | haiku, opus |
 | `design` | feature-architect (also when it revises a task) | opus |
@@ -607,19 +634,19 @@ build: sonnet
 | `review` | code-reviewer, security-reviewer | sonnet (code-reviewer: opus on high risk) |
 | `release` | release-manager | haiku |
 
-- Models: `fable`, `opus`, `sonnet`, `haiku`. An agent's own name is a key too, and wins over its step (`debugger: opus` next to `build: sonnet`). Other keys or models are ignored, and the run says so in its first comment.
-- The issue's choice replaces the built-in escalations above, for the agents it names only.
-- Only trusted issues (a collaborator's, or ADLC's own) get it; an outsider's issue runs on the defaults.
-- Every run reads the section again, reworks included: edit it before relabelling `adlc:ready`.
-- The run records it as `models` in `state.json`. The dashboard's run card shows it as a badge, the PR body lists it under **Models**, the poller log says "lead model <m>" when the lead differs, and History shows each run's cost.
-- Why: a few issues (a UI redesign, a hard architectural change) are worth the most capable model for their design or review, while their implementation is routine. Changing an agent's default instead would change every issue of every project.
+- Models: `fable`, `opus`, `sonnet`, `haiku` (and `adlc`). In an issue, an agent's own name is a key too and wins over its step (`debugger: opus` next to `build: sonnet`). Other keys or models are ignored; the poller logs them, the run card flags them and the run says so in its first comment.
+- A step set at any level replaces the built-in escalations for its agents. The escalations apply only to steps left on ADLC's default.
+- Only trusted issues (a collaborator's, or ADLC's own) get their section; an outsider's issue runs on the dashboard's, the project's or ADLC's models.
+- Every run reads them again, reworks included: edit the issue's section, or change the dashboard, before relabelling `adlc:ready`.
+- The poller resolves them, passes them to the lead (`/adlc-core:deliver <n> --models design=fable,…`) and writes them to `state/running/<n>.models.json`. An interactive run gets the same with `adlc-models <n>` in the runner. On the dashboard's **Now** run card every phase shows its model, and clicking a phase lists its agents with their models and where each came from (the issue, the dashboard, `adlc.yaml` or ADLC). The PR body lists them under **Models**, the poller log's "starting delivery" line names them, and History shows each run's cost.
+- Why per issue: a few issues (a UI redesign, a hard architectural change) are worth the most capable model for their design or review, while their implementation is routine. Changing an agent's default instead would change every issue of every project.
 
 ### Labels
 ```
 (no state) ─► adlc:queued ─► adlc:ready ─► adlc:in-progress ─► adlc:pr-open ─► merged (issue closed)
 ```
 - **Into the pipeline:** **Start** on the dashboard (queued while blockers are open, else ready); a regression starts by itself, once. Queued becomes ready when every "blocked by" issue is closed.
-- **Back to ready, by ADLC:** the runner restarted mid-run, or Claude's usage limit hit (it resumes from the last pushed phase); a PR's checks failed or it conflicts with `main` (a rework, at most `autonomy.ci_rework_max` times per PR for failed checks, `autonomy.conflict_rework_max` for conflicts). On the dashboard a rework shows a **Rework k** badge next to the phases and starts at Build.
+- **Back to ready, by ADLC:** the runner restarted mid-run, or Claude's usage limit hit (it resumes from the last pushed phase); a PR's checks failed or it conflicts with `main` (a rework, at most `autonomy.ci_rework_max` times per PR for failed checks, `autonomy.conflict_rework_max` for conflicts). On the dashboard a rework shows a **rework k** chip on the run card and starts at Build.
 - **To `adlc:needs-info`:** the agent needs a decision. You answer and relabel `adlc:ready`.
 - **To `adlc:blocked`:** retries used up, the environment failed, or the run crashed; a summary is on the issue. You fix the cause and relabel `adlc:ready`.
 - **To `adlc:needs-human-review`:** reworks used up, or an issue from an outside author. High risk or a proposed ADR keeps the issue `adlc:pr-open` and the PR waits for your approval; approved PRs are merged by the merge train.
@@ -642,7 +669,7 @@ The Field Guide's **Lifecycle** section (dashboard → Guide) draws the same sta
 - **Merge conflicts:** an agent's PR that conflicts with its base goes back to the agent the same way, at most `autonomy.conflict_rework_max` times per PR (default 5, counted apart from failed checks: with issues running in parallel, every merge ahead of a PR can conflict with it). When the conflicts are all there is to fix, it's a **quick rework** of a few minutes: the agent merges the base, resolves them, checks whether the PR still makes the same change (`adlc-same-change`), runs lint, typecheck and the tests of what the resolution touched, and pushes. It skips the full verify, QA and, when the change is the same, the review; the PR's CI runs the whole suite. A failure there turns it into a full rework. GitHub runs no PR checks while a PR has conflicts, so this is checked first. This includes a PR whose issue is `adlc:blocked` (e.g. waiting for an environment fix), since `main` may move on meanwhile. The agent merges the base, resolves the conflicts keeping both sides' intent, and verifies again. If a conflict needs a product decision, it asks.
 - **Behind `main`:** branch protection requires PRs to be up to date, so any merge leaves the other open PRs unmergeable. When an agent's PR has all checks green but is behind its base, the poller merges the base into it (a merge, not a rebase), and its checks run again on the current base. Low and medium risk PRs then merge (by the merge train when it's on, else GitHub's auto-merge); high-risk ones reach you already up to date. Switch it off with `autonomy.keep_prs_current: false`. Because a PR is up to date when it merges, the squash commit on `main` usually has exactly the files its PR's checks passed on: the CI gate then skips those jobs on `main` (they report success with a notice naming the PR) instead of running the whole suite and e2e again. Commits that reach `main` any other way (a PR merged while behind, a direct push) still run everything.
 - **PRs from people** (yours, Renovate's) are left alone.
-- **Switches:** the dashboard's **Health → Automation** card switches the merge train (on / dry-run / off), rework on failed checks and conflicts, and keeping green PRs up to date, live. It shows where each value comes from (set there, `adlc.yaml` or default) and can go back to the project setting. These overrides live on the dev server (`state/settings/`) and don't change `adlc.yaml`.
+- **Switches:** the dashboard's **Health → Automation** card (folded to a summary of the main values; click it to open) switches the merge train (on / dry-run / off), rework on failed checks and conflicts, and keeping green PRs up to date, live. Each switch shows where its value comes from (**live**, `adlc.yaml`, or nothing for the default), its explanation behind the **i**, and **reset to …** goes back to the project setting. These overrides live on the dev server (`state/settings/`) and don't change `adlc.yaml`.
 
 ### New secrets
 A feature that adds a secret needs you to create it per environment. Values are never in the repo, and agents never see them. Three things make sure that doesn't slip through:
@@ -757,7 +784,7 @@ adlc ui host-token <host> [--rotate|--remove]   # a CI-only host's report token 
 ```
 - **LAN only by default.** To reach it from outside, publish it through your own reverse proxy over **HTTPS**, with that proxy's authentication in front, and add the name with `--host`. The token login and `SameSite=Strict` cookies stay on (the cookie is marked `Secure` when the proxy forwards HTTPS).
 - **Safe by construction:** the dashboard has no Docker socket and no GitHub or Claude credentials, and it reads project state and logs read-only. The only thing it accepts without a login is a CI-only host's stats report, checked against that host's own token and reduced to a few numbers. GitHub data comes from a snapshot the poller writes every minute.
-- **Actions apply at once.** Pause, resume, the Automation switches, Run next, Start and Run nightly go to the project's control service (`adlc-<slug>-control`) over a unix socket in `$ADLC_ROOT/run/<slug>/`. It applies the action with the poller's own code and answers right away; the dashboard shows the result (or why it didn't happen) in a notice at the bottom right. The CLI's `adlc pause|resume|set|nightly|next|start` run the same code.
+- **Actions apply at once.** Pause, resume, the Automation switches, the models for new runs, Run next, Start and Run nightly go to the project's control service (`adlc-<slug>-control`) over a unix socket in `$ADLC_ROOT/run/<slug>/`. It applies the action with the poller's own code and answers right away; the dashboard shows the result (or why it didn't happen) in a notice at the bottom right. The CLI's `adlc pause|resume|set|nightly|next|start` run the same code.
   - Why a container of its own: it holds the agents' GitHub identity (labels, the nightly), and its socket is mounted only into the dashboard, so the agents in the runner can't reach it and change their own switches.
   - A runner from before the control service (no socket yet) gets a request file, as before, which its poller applies within a minute; the notice says "queued". After `adlc up <slug>` actions apply at once.
 - Update it after `git -C ~/adlc pull` with `adlc ui up`. The sidebar shows the ADLC commit it runs (**ADLC `<sha>`**, linked to GitHub), so you can see whether it's up to date.
@@ -772,7 +799,7 @@ adlc ui host-token <host> [--rotate|--remove]   # a CI-only host's report token 
 | **Redo an issue from scratch** | Close its agent PR without merging (also when the issue is `adlc:blocked` or `adlc:needs-human-review` after a rework). The poller archives the branch as `adlc-closed/<n>-pr<PR>`, removes the workspace and puts the issue back to `queued`; the next run starts from the current `main`. To drop the issue instead, close the issue too. |
 | **Drop an issue before it has a PR** | Close the issue. Within about 10 minutes the poller removes its worktree, test environments and local branch, and its `adlc/<n>-…` branch on GitHub: deleted when it holds only run records (`.adlc/`), archived as `adlc-closed/<n>-issue-<date>` when it has code. |
 | **Triage new issues** | Open issues with no pipeline state don't start by themselves: flaky tests, regressions (`main` or the nightly is broken; one without a state is started automatically, once) and spikes the agents open, and **any issue opened without an ADLC label** (a follow-up an agent filed, an issue you or a Claude session opened by hand), shown as **no label**. Pinned issues are left out. The dashboard's **Needs you → New issues to triage** lists them: **Start** (into the queue: ready, or queued while it has open blockers) or **Run next** (first in line). Close them on GitHub to drop them. |
-| **See what's happening now** | The dashboard's **Now** tab starts with **What's happening**: one row per issue in flight, joining its delivery run (phase, time), its merge-train status and detail, and its PR's CI jobs (running on which host, or waiting). Below: the next PRs in the train, CI not tied to an issue (`main` after a merge, release-please), the dev deploy when it's deploying or waiting (secrets, CI images, a failure), with a link to the publish run of that commit, and a running nightly. "agent: …" opens that run's card with the live log; issue and PR numbers open GitHub. The run card shows what the run is doing now (its phase is the one in the run's `state.json`, moved on to the running agent's when that is later, e.g. Review while the reviewers run): in Build, the design's tasks done out of the total and the ones being implemented (`9 of 12 tasks done · now T6`); the step it's on (e.g. `build-runner · Focused verify after main merge · since 6 minutes ago`) with the command that agent is running right now (or its last one) and, when that command writes to a log file, the progress in it so far, and its long jobs (test suites, app builds, e2e started with `adlc-bg`), with counts as they run (test files passed and failed per package, Playwright tests, Maestro flows, flows retried with reseeds, Gradle tasks), the total when known or `~248` from the largest recent run of that suite and how long that took (without one, the number of test files in that package). Test runners report a file when it has finished, so the counts move file by file; the number of individual tests is known only at the end, and each step's `…_EXIT` result. Earlier jobs of the run fold out below. Jobs of agents that work in a worktree of their own (implementers, debuggers) show too. A job whose log is in the runner's `/tmp`, or one waited on with a plain `sleep`, can't be followed (agents write their logs to `.adlc/runs/<n>/reports/logs/`). Runs on runner images before `adlc-bg` show the step only. |
+| **See what's happening now** | The dashboard's **Now** tab starts with **What's happening**: one row per issue in flight, joining its delivery run (phase, time), its merge-train status and detail, and its PR's CI jobs (running on which host, or waiting). Below: the next PRs in the train, CI not tied to an issue (`main` after a merge, release-please), the dev deploy when it's deploying or waiting (secrets, CI images, a failure), with a link to the publish run of that commit, and a running nightly. "agent: …" opens that run's card; issue and PR numbers open GitHub. The run card is a workflow: its chips (started, last output, the lead's model, tasks, tests, risk, rework) and one node per phase, Understand to PR, each with its status and its model. Click a node for that phase's agents, their models and where each came from; the phase in progress (the one in the run's `state.json`, moved on to the running agent's when that is later, e.g. Review while the reviewers run) is selected by default and shows what the run is doing now: in Build, the design's tasks done out of the total and the ones being implemented (`9 of 12 tasks done · now T6`); the step it's on (e.g. `build-runner · Focused verify after main merge · since 6 minutes ago`) with the command that agent is running right now (or its last one) and, when that command writes to a log file, the progress in it so far, and its long jobs (test suites, app builds, e2e started with `adlc-bg`), with counts as they run (test files passed and failed per package, Playwright tests, Maestro flows, flows retried with reseeds, Gradle tasks), the total when known or `~248` from the largest recent run of that suite and how long that took (without one, the number of test files in that package). Test runners report a file when it has finished, so the counts move file by file; the number of individual tests is known only at the end, and each step's `…_EXIT` result. Earlier jobs of the run fold out below. The **Live transcript** (what the lead says and does, optionally the subagents' steps) folds out under the card and remembers whether you left it open; **full log** opens it on its own page. Jobs of agents that work in a worktree of their own (implementers, debuggers) show too. A job whose log is in the runner's `/tmp`, or one waited on with a plain `sleep`, can't be followed (agents write their logs to `.adlc/runs/<n>/reports/logs/`). Runs on runner images before `adlc-bg` show the step only. |
 | **See dependencies** | The dashboard's **Dependencies** tab draws the open issues and their "blocked by" relationships, left to right. Hover an issue to light up its chain; click it to see only what it waits for; filter by milestone. |
 | **Change priorities** | **Run next** in the dashboard's Queue tab puts an issue that can start (ready, or queued with nothing blocking it) first in line: label `adlc:priority`, removed when its run starts (running issues stay at the top of the queue); a running delivery isn't interrupted. On an issue whose agent PR needs a rework (conflicts, or failed checks that have all finished) the button reads **Rework next**: the runner sends the PR back right away, even one the merge train would only rework at its turn, and runs that rework first. **Run next on an epic** (Epics tab) puts its startable sub-issues (and those of its sub-epics) first, after single-issue Run next, until you undo it; dependencies and the open-PR limit still apply. **Regressions** (`adlc:regression`: `main` or the nightly is broken) go right after single-issue Run next, ahead of epics and milestones. The **Epics** tab shows every open epic with its progress (done, in flight, needs you, ready, queued) and, expanded, its sub-issues with their state, queue position, blockers and PR. For lasting changes to the product order, use `/adlc-core:plan-backlog --revise` (milestones and dependencies). Otherwise: milestone due dates, relabel issues, or `/adlc-core:plan-backlog --revise`. |
 | **Pause the pipeline** | `adlc pause <slug>` (running runs finish), or remove `adlc:ready` labels. |

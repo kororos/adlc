@@ -248,10 +248,20 @@ start_regressions() {
   done
 }
 
-# An issue can ask for other models than the defaults in a "## ADLC models" section of its body, one
-# "<key>: <model>" line each (keys: lead, the delivery steps or agent names; models: fable, opus, sonnet,
-# haiku). issue_models reads that section from stdin and prints "<key> <model>" lines, lowercased; the
-# delivery lead applies the rest, the poller only `lead` (the session's own --model).
+# ── Models ────────────────────────────────────────────────────────────────────
+# Which model each delivery step runs on. The first of these that names one wins:
+#   1. the issue's "## ADLC models" section (trusted issues only): the agent's own name, its step, `all`
+#   2. the live switches (dashboard, adlc set): model_<step>, then model_all
+#   3. adlc.yaml `models:`: <step>, then all
+#   4. ADLC's default: each agent's own model (its definition, with its escalations), ADLC_LEAD_MODEL for the lead
+# "adlc" at any of them means ADLC's default for that step. A run reads them when it starts (reworks too),
+# so a change applies to runs that start after it, never to a running one.
+MODEL_STEPS="lead understand design tests build verify qa review release"
+MODEL_AGENTS="codebase-scout requirements-analyst feature-architect test-designer implementer debugger build-runner qa-engineer code-reviewer security-reviewer release-manager"
+MODEL_VALUES="adlc fable opus sonnet haiku"
+is_model_value() { [[ " $MODEL_VALUES " == *" $1 "* ]]; }
+
+# issue_models reads the "## ADLC models" section from stdin and prints "<key> <model>" lines, lowercased.
 issue_models() {
   awk '{ l = tolower($0) }
        l ~ /^##[ \t]+adlc models[ \t]*$/ { f = 1; next }
@@ -260,16 +270,60 @@ issue_models() {
   | sed -nE 's/^[[:space:]]*[-*]?[[:space:]]*`?([A-Za-z-]+)`?[[:space:]]*:[[:space:]]*`?([A-Za-z0-9.-]+)`?.*$/\1 \2/p' \
   | tr '[:upper:]' '[:lower:]'
 }
-# lead_model <n>: the issue's `lead` model if it asks for one and is trusted (a collaborator's or ADLC's
-# own issue; an outsider can't pick the costliest model), else the project's ADLC_LEAD_MODEL.
-lead_model() {
-  local j author m
-  j=$(gh issue view "$1" -R "$R" --json body,author 2>/dev/null) || { echo "$LEAD_MODEL"; return; }
-  m=$(jq -r '.body // ""' <<<"$j" | issue_models | awk '$1 == "lead" { m = $2 } END { print m }')
-  case $m in fable|opus|sonnet|haiku) ;; *) echo "$LEAD_MODEL"; return ;; esac
+# trusted_issue_models <n>: the issue's lines if it has any and is trusted (a collaborator's or ADLC's own
+# issue; an outsider can't pick the costliest model), else nothing.
+trusted_issue_models() {
+  local j author lines
+  j=$(gh issue view "$1" -R "$R" --json body,author 2>/dev/null) || return 0
+  lines=$(jq -r '.body // ""' <<<"$j" | issue_models)
+  [ -n "$lines" ] || return 0
   author=$(jq -r '.author.login // ""' <<<"$j")
-  [ -n "$SELF" ] || SELF=$(adlc-gh-token --identity 2>/dev/null | cut -f1)
-  if [ "$author" = "app/${SELF%\[bot\]}" ] || is_collaborator "$author"; then echo "$m"; else echo "$LEAD_MODEL"; fi
+  [ -n "${SELF:-}" ] || SELF=$(adlc-gh-token --identity 2>/dev/null | cut -f1)
+  if [ "$author" = "app/${SELF%\[bot\]}" ] || is_collaborator "$author"; then printf '%s\n' "$lines"
+  else log "#$1: its ADLC models section is ignored: $author isn't a collaborator"; fi
+}
+# run_models <n> [issue lines]: every step's model for issue <n>, as one JSON object:
+#   {"steps":{"<step>":{"model":"<m>|adlc","source":"issue|dashboard|adlc.yaml|adlc"}},
+#    "agents":{"<agent>":{"model":"<m>","source":"issue"}}, "ignored":["<key>: <model>", …], "lead_default":"<m>"}
+# Without the issue lines (e.g. `adlc-models` with no issue), only the switches, adlc.yaml and ADLC's defaults.
+run_models() {
+  local lines=${2-} s k m src key out=() agents=() ignored=()
+  [ $# -ge 2 ] || lines=$(trusted_issue_models "$1")
+  for s in $MODEL_STEPS; do
+    m=""; src=""
+    for k in "$s" all; do
+      m=$(awk -v k="$k" '$1 == k { m = $2 } END { print m }' <<<"$lines")
+      is_model_value "$m" && { src=issue; break; }; m=""
+    done
+    [ -n "$m" ] || for k in "model_$s" model_all; do
+      m=$(cat "$SETTINGS_DIR/$k" 2>/dev/null)
+      is_model_value "$m" && { src=dashboard; break; }; m=""
+    done
+    [ -n "$m" ] || for k in "$s" all; do
+      m=$(cfg_raw ".models.\"$k\"" "" | tr '[:upper:]' '[:lower:]')
+      is_model_value "$m" && { src=adlc.yaml; break; }; m=""
+    done
+    [ -n "$m" ] || { m=adlc; src=adlc; }
+    out+=("$(jq -cn --arg s "$s" --arg m "$m" --arg src "$src" '{($s): {model: $m, source: $src}}')")
+  done
+  while read -r key m; do
+    [ -n "$key" ] || continue
+    if [[ " $MODEL_AGENTS " == *" $key "* ]] && is_model_value "$m"; then
+      agents+=("$(jq -cn --arg a "$key" --arg m "$m" '{($a): {model: $m, source: "issue"}}')")
+    elif ! { [[ " $MODEL_STEPS all " == *" $key "* ]] && is_model_value "$m"; }; then
+      ignored+=("$key: $m")
+    fi
+  done <<<"$lines"
+  jq -cn --argjson steps "$(printf '%s\n' "${out[@]}" | jq -s 'add')" \
+    --argjson agents "$( { [ ${#agents[@]} -gt 0 ] && printf '%s\n' "${agents[@]}"; } | jq -s 'add // {}')" \
+    --argjson ignored "$( { [ ${#ignored[@]} -gt 0 ] && printf '%s\n' "${ignored[@]}"; } | jq -R . | jq -s .)" \
+    --arg lead "$LEAD_MODEL" '{steps: $steps, agents: $agents, ignored: $ignored, lead_default: $lead}'
+}
+# models_arg <run_models JSON>: the choices for the delivery lead, "design=fable,build=sonnet,debugger=opus"
+# (steps on ADLC's default are left out: their agents run on their own models and escalations).
+models_arg() {
+  jq -r '[(.steps | to_entries[] | select(.value.model != "adlc")), (.agents | to_entries[])]
+    | map("\(.key)=\(.value.model)") | join(",")' <<<"$1"
 }
 
 launch() { # launch <n> <title>
@@ -302,7 +356,17 @@ launch() { # launch <n> <title>
   mode="$mode --scope $scope"
   label "$n" adlc:ready adlc:in-progress
   gh issue edit "$n" -R "$R" --remove-label "$PRIORITY_LABEL" >/dev/null 2>&1 || true
-  local model; model=$(lead_model "$n")
+  # The models (see run_models): the lead's own as --model, the rest for the lead to pass to its agents.
+  # running/<n>.models.json shows them on the dashboard's Now tab.
+  local models model margs
+  models=$(run_models "$n")
+  printf '%s\n' "$models" >"$STATE_DIR/running/$n.models.json"
+  model=$(jq -r '.steps.lead.model' <<<"$models")
+  case $model in fable|opus|sonnet|haiku) ;; *) model=$LEAD_MODEL ;; esac
+  margs=$(models_arg "$models")
+  [ -n "$margs" ] && mode="$mode --models $margs"
+  [ "$(jq '.ignored | length' <<<"$models")" = 0 ] \
+    || log "#$n: ignored in its ADLC models section: $(jq -r '.ignored | join(", ")' <<<"$models") (keys: all, $MODEL_STEPS or an agent's name; models: $MODEL_VALUES)"
   # The time limit (run_time_limit): a timeout(1) duration (4h, 360m), or off for none.
   local limit tmo=()
   limit=$(setting run_time_limit)
@@ -311,7 +375,7 @@ launch() { # launch <n> <title>
     *) [[ $limit =~ ^[1-9][0-9]*[smhd]?$ ]] || { log "WARN: run_time_limit '$limit' is not a duration (e.g. 4h, 360m): using 4h"; limit=4h; }
        tmo=(timeout --kill-after=60 "$limit"); limit="time limit $limit" ;;
   esac
-  log "#$n: starting delivery${pr_state:+ (rework of its open PR)}, $scope verify, $limit, in $wt$([ "$model" = "$LEAD_MODEL" ] || echo ", lead model $model (the issue's ADLC models)")"
+  log "#$n: starting delivery${pr_state:+ (rework of its open PR)}, $scope verify, $limit, in $wt, lead on $model${margs:+, models $margs}"
   (
     cd "$wt" || exit 1
     ADLC_MODE=unattended ADLC_RUN=$n \
@@ -330,7 +394,7 @@ launch() { # launch <n> <title>
         >"$out" 2>"$err"
     rc=$?
     post_run "$n" "$rc" "$out" "$err"
-    rm -f "$STATE_DIR/running/$n.pid"
+    rm -f "$STATE_DIR/running/$n.pid" "$STATE_DIR/running/$n.models.json"
   ) &
   echo $! >"$STATE_DIR/running/$n.pid"
 }
@@ -407,6 +471,8 @@ verify_scope|.autonomy.verify_scope|affected|affected auto full
 max_parallel_runs|.autonomy.max_parallel_runs|1|1 2 3 4
 ci_one_pr|.autonomy.ci_one_pr|on|on off
 run_time_limit|.autonomy.run_time_limit|4h|4h 6h off"
+# The model switches (see Models above): model_all and one per step. Empty when nothing sets them.
+for _s in all $MODEL_STEPS; do SETTINGS+=$'\n'"model_$_s|.models.$_s||$MODEL_VALUES"; done; unset _s
 setting_def() { grep "^$1|" <<<"$SETTINGS"; }
 norm_value() { case $1 in true|on|yes) echo on ;; false|off|no) echo off ;; *) echo "$1" ;; esac; }
 setting() { # setting <key> → effective value
@@ -437,7 +503,7 @@ write_settings() {
       '{key:$key, value:$value, source:$source, project:$project, allowed:($allowed | split(" "))}')")
   done <<<"$SETTINGS"
   local tmp; tmp=$(mktemp "$STATE_DIR/.settings.XXXXXX") || return 0   # the poller and adlc-ctl both write it
-  printf '%s\n' "${out[@]}" | jq -s '{settings:.}' >"$tmp" 2>/dev/null && mv -f "$tmp" "$STATE_DIR/settings.json" || rm -f "$tmp"
+  printf '%s\n' "${out[@]}" | jq -s --arg lead "$LEAD_MODEL" '{settings:., lead_model:$lead}' >"$tmp" 2>/dev/null && mv -f "$tmp" "$STATE_DIR/settings.json" || rm -f "$tmp"
 }
 
 # ── Failed checks go back to the agent ───────────────────────────────────────
@@ -972,7 +1038,8 @@ write_snapshot() {
     || log "WARN: dashboard snapshot failed (see logs/poller.snapshot.err)"
 }
 # One control action, from the dashboard (adlc-control), the CLI (adlc-ctl) or a request file left by an
-# older dashboard: pause, resume, run_nightly, <switch>:<value|default>, prioritize|deprioritize|start:<n>.
+# older dashboard: pause, resume, run_nightly, <switch>:<value|default>, models:<model|adlc|default>,
+# prioritize|deprioritize|start:<n>.
 # Problems are logged as WARN (adlc-ctl reports those as a failed action); unknown actions fail.
 ACTION_FROM=${ADLC_ACTION_FROM:-from the dashboard}
 apply_action() { # apply_action <action>
@@ -984,6 +1051,15 @@ apply_action() { # apply_action <action>
     prioritize:[0-9]*) prioritize "${action#*:}" ;;
     deprioritize:[0-9]*) deprioritize "${action#*:}" ;;
     start:[0-9]*) start_issue "${action#*:}" ;;
+    models:*)   # one model for every step: model_all, and no step of its own (default: back to the project's)
+      local value=${action#*:} s
+      if [ "$value" != default ] && ! is_model_value "$value"; then
+        log "WARN: models can't be '$value' (one of: $MODEL_VALUES, default)"; return 1; fi
+      for s in $MODEL_STEPS; do rm -f "$SETTINGS_DIR/model_$s"; done
+      if [ "$value" = default ]; then rm -f "$SETTINGS_DIR/model_all"; log "models: back to the project's ($ACTION_FROM)"
+      else mkdir -p "$SETTINGS_DIR"; echo "$value" >"$SETTINGS_DIR/model_all"
+        log "models: $value for every step$([ "$value" = adlc ] && echo " (ADLC's defaults)") ($ACTION_FROM)"; fi
+      write_settings ;;
     *:*)
       local key=${action%%:*} value=${action#*:} def
       def=$(setting_def "$key")

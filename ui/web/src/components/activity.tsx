@@ -1,5 +1,6 @@
-import { Bot, CircleDashed, Clock, LoaderCircle, MoonStar, Rocket, TrainFront, Workflow } from "lucide-react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Bot, CircleDashed, Clock, Coffee, LoaderCircle, MoonStar, Radar, Rocket, Server, TrainFront, Workflow } from "lucide-react"
+import { Chip } from "@/components/expand"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { buildActivity, type ActivityItem, type LiveJob } from "@/lib/activity"
 import type { Project } from "@/lib/api"
 import { ago, duration } from "@/lib/format"
@@ -66,25 +67,30 @@ export function ActivityPanel({ p, onOpenRun }: { p: Project; onOpenRun: (issue:
   const a = buildActivity(p)
   const ciJobs = a.items.reduce((n, it) => n + it.jobs.length, 0) + a.background.length
   const trainFront = a.items.find((it) => it.train && it.train.status !== "needs-you" && it.train.status !== "merged")
-  const summary = [
-    p.active.length ? `${p.active.length} delivery run${p.active.length > 1 ? "s" : ""}` : p.paused ? "paused" : "no delivery run",
-    trainFront ? `train: ${TRAIN_LABEL[trainFront.train!.status]} PR #${trainFront.pr}` : a.trainQueued.length ? `${a.trainQueued.length} PR(s) in the train` : "",
-    ciJobs ? `${ciJobs} CI job${ciJobs > 1 ? "s" : ""}` : "CI idle",
-    a.deploy.state === "deploying" ? "dev deploying" : a.deploy.state === "waiting-secrets" ? "dev waits for secrets" : a.deploy.state === "error" ? "dev deploy failing" : "",
-    a.nightlyRunning ? "nightly running" : "",
-  ].filter(Boolean)
-
+  const dev = a.deploy.state === "deploying" ? { tone: "primary" as const, text: "dev deploying" }
+    : a.deploy.state === "waiting-secrets" ? { tone: "warn" as const, text: "dev waits for secrets" }
+    : a.deploy.state === "error" ? { tone: "danger" as const, text: "dev deploy failing" } : null
   return (
     <Card data-testid="activity">
       <CardHeader>
-        <CardTitle className="text-base">What's happening</CardTitle>
-        <CardDescription>{summary.join(" · ")}</CardDescription>
+        <CardTitle className="flex items-center gap-2 text-base"><Radar className="size-4 text-primary" />What's happening</CardTitle>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Chip icon={Bot} tone={p.active.length ? "primary" : "default"}>
+            {p.active.length ? `${p.active.length} delivery run${p.active.length > 1 ? "s" : ""}` : p.paused ? "paused" : "no delivery run"}
+          </Chip>
+          {trainFront ? <Chip icon={TrainFront} tone="primary">{TRAIN_LABEL[trainFront.train!.status]} PR #{trainFront.pr}</Chip>
+            : a.trainQueued.length ? <Chip icon={TrainFront}>{a.trainQueued.length} in the train</Chip> : null}
+          <Chip icon={Workflow} tone={ciJobs ? "primary" : "default"}>{ciJobs ? `${ciJobs} CI job${ciJobs > 1 ? "s" : ""}` : "CI idle"}</Chip>
+          {dev && <Chip icon={Rocket} tone={dev.tone}>{dev.text}</Chip>}
+          {a.nightlyRunning && <Chip icon={MoonStar} tone="primary">nightly running</Chip>}
+          <Chip icon={Server} title="The commit the dev environment runs">dev at {a.deploy.at ?? "–"}</Chip>
+        </div>
       </CardHeader>
       <CardContent className="grid gap-4">
         {a.items.length > 0 ? (
           <ul className="divide-y">{a.items.map((it) => <Row key={it.issue} it={it} repo={p.repo} now={now} onOpenRun={onOpenRun} />)}</ul>
         ) : (
-          <p className="text-sm text-muted-foreground">No issue is being worked on, merged or checked right now.</p>
+          <p className="flex items-center gap-2 text-sm text-muted-foreground"><Coffee className="size-4" />Nothing is being worked on, merged or checked right now.</p>
         )}
         {a.trainQueued.length > 0 && (
           <p className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
@@ -126,7 +132,6 @@ export function ActivityPanel({ p, onOpenRun }: { p: Project; onOpenRun: (issue:
             )}
           </div>
         )}
-        <p className="text-xs text-muted-foreground">Dev is at {a.deploy.at ?? "–"}.</p>
       </CardContent>
     </Card>
   )

@@ -30,7 +30,10 @@
 #   adlc pause|resume <slug>         stop/start launching new delivery runs (running ones continue)
 #   adlc set <slug> [<switch> [<value>|default]]
 #                                    list the automation switches, or change one now (as the dashboard's
-#                                    Automation card; default = back to adlc.yaml / the built-in default)
+#                                    Automation card; default = back to adlc.yaml / the built-in default).
+#                                    Models for new runs: model_all, model_<step> (lead understand design
+#                                    tests build verify qa review release) = fable|opus|sonnet|haiku|adlc;
+#                                    `adlc set <slug> models <model|adlc|default>` sets every step at once
 #   adlc train <slug> [on|dry-run|off]  show or switch the merge train (adlc set <slug> merge_train …)
 #   adlc nightly <slug>              run the nightly workflow now
 #   adlc next <slug> <issue> [--undo]  run an issue next (--undo: back to the normal order)
@@ -670,7 +673,7 @@ cmd_set() { # adlc set <slug> [<switch> [<value>|default]]
   jq -r --arg k "$key" '.state.paused as $p
     | (if $k == "" then "  paused: \($p)" else empty end),
       (.state.settings[] | select($k == "" or .key == $k)
-       | "  \(.key): \(.value)   (\(if .source == "dashboard" then "set live" elif .source == "adlc.yaml" then "adlc.yaml" elif .source == "env" then "host env" else "default" end); one of: \(.allowed | join(" ")), default)")' <<<"$out"
+       | "  \(.key): \(if .value == "" then "-" else .value end)   (\(if .source == "dashboard" then "set live" elif .source == "adlc.yaml" then "adlc.yaml" elif .source == "env" then "host env" else "default" end); one of: \(.allowed | join(" ")), default)")' <<<"$out"
 }
 cmd_train() { # adlc train <slug> [on|dry-run|off]: the merge_train switch
   need_slug "${1:-}"

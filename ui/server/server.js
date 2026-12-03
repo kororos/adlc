@@ -31,8 +31,14 @@ const SWITCHES = {
   max_parallel_runs: ["1", "2", "3", "4"], ci_one_pr: ["on", "off"],
   run_time_limit: ["4h", "6h", "off"],
 }
+// The model switches (Health → Models): model_all and one per delivery step; "adlc" = ADLC's default.
+// models:<v> sets every step at once (model_all, and drops the steps' own).
+const MODEL_STEPS = ["lead", "understand", "design", "tests", "build", "verify", "qa", "review", "release"]
+const MODEL_VALUES = ["adlc", "fable", "opus", "sonnet", "haiku"]
+for (const k of ["all", ...MODEL_STEPS]) SWITCHES[`model_${k}`] = MODEL_VALUES
 const ACTIONS = new Set(["pause", "resume", "run_nightly",
-  ...Object.entries(SWITCHES).flatMap(([k, vs]) => [...vs, "default"].map((v) => `${k}:${v}`))])
+  ...Object.entries(SWITCHES).flatMap(([k, vs]) => [...vs, "default"].map((v) => `${k}:${v}`)),
+  ...[...MODEL_VALUES, "default"].map((v) => `models:${v}`)])
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" }, trustProxy: true, bodyLimit: 16 * 1024 })
 
@@ -321,19 +327,32 @@ function state(p, detail = false) {
     // A rework records its number in `rework` and the step in `phase`; older runs wrote phase "rework-<k>".
     const phase = String(j.phase ?? "")
     const rework = Number.isInteger(j.rework) ? j.rework : Number(/^rework-(\d+)/.exec(phase)?.[1] ?? 0) || null
-    // models: the issue's "## ADLC models" choices ({ design: "fable", … }); agents not named run on their defaults.
+    // models: the run's model choices as the lead recorded them ({ design: "fable", … }); agents not named run on their defaults.
     const models = j.models && typeof j.models === "object" && !Array.isArray(j.models)
       ? Object.fromEntries(Object.entries(j.models).filter(([k, v]) => typeof k === "string" && typeof v === "string").slice(0, 20))
       : null
     return { phase, rework, risk: j.risk ?? null, scope: j.scope ?? null, tasks: Array.isArray(j.waves) ? j.waves.flat().length : null,
       models: models && Object.keys(models).length ? models : null }
   }
+  // The models the poller resolved when it started the run (running/<n>.models.json): every step's model
+  // and where it came from (the issue, the dashboard, adlc.yaml or ADLC's default).
+  const runModels = (n) => {
+    const j = readJson(st("running", `${n}.models.json`))
+    if (!j || typeof j.steps !== "object" || !j.steps) return null
+    const pick = (o, keys) => keys.flatMap((k) => {
+      const v = o?.[k]
+      return v && typeof v.model === "string" && typeof v.source === "string" ? [{ key: k, model: v.model, source: v.source }] : []
+    })
+    return { steps: pick(j.steps, MODEL_STEPS), agents: pick(j.agents ?? {}, Object.keys(j.agents ?? {}).slice(0, 20)),
+      ignored: Array.isArray(j.ignored) ? j.ignored.filter((x) => typeof x === "string").slice(0, 20) : [],
+      leadDefault: typeof j.lead_default === "string" ? j.lead_default : null }
+  }
   const active = running.map((n) => {
     const run = all.find((r) => r.issue === n) ?? null
     const step = run ? runStep(p.slug, run.file) : null
     const progress = runState(n)
     if (progress) progress.phase = runPhase(progress.phase, step)
-    return { issue: n, title: titles.get(n) ?? "", run, progress,
+    return { issue: n, title: titles.get(n) ?? "", run, progress, models: runModels(n),
       ...(detail ? { step: stepWithLog(p.slug, n, step), jobs: runJobs(p.slug, n, run?.started),
         tasks: run ? runTasks(p.slug, n, run.file) : null } : {}) }
   })
@@ -354,7 +373,9 @@ function state(p, detail = false) {
   // The agents' Docker engine (images, build cache, volumes), written by the poller's housekeeping.
   // The merge train (approved agent PRs merged one after another), written by the poller.
   const mergeTrain = readJson(st("merge_train.json"))
-  const settings = readJson(st("settings.json"))?.settings ?? null
+  const settingsJson = readJson(st("settings.json"))
+  const settings = settingsJson?.settings ?? null
+  const leadModel = typeof settingsJson?.lead_model === "string" ? settingsJson.lead_model : null
   // The nightly workflow and its latest run (started from the dashboard with run_nightly), written by the poller.
   const nightly = readJson(st("nightly.json"))
   // Dev secrets the deployer found missing (the dev deploy waits for them), written by the deployer.
@@ -370,7 +391,7 @@ function state(p, detail = false) {
     ...p,
     paused: fs.existsSync(st("paused")),
     loggedIn: fs.existsSync(st("logged_in")),
-    backoffUntil, pending, devDeployed, devMissingSecrets, dockerUsage, mergeTrain, settings, nightly, active, health,
+    backoffUntil, pending, devDeployed, devMissingSecrets, dockerUsage, mergeTrain, settings, leadModel, nightly, active, health,
     snapshot,
   }
 }

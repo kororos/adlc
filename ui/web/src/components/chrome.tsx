@@ -1,7 +1,5 @@
-import { Check, Monitor, Moon, Sun } from "lucide-react"
+import { Monitor, Moon, Sun } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
-import type { RunProgress } from "@/lib/api"
-import { PHASES, currentPhaseIndex } from "@/lib/phases"
 import { cn } from "@/lib/utils"
 
 export function Logo({ className }: { className?: string }) {
@@ -85,36 +83,5 @@ export function EmptyState({ icon: Icon, title, children }: { icon: typeof Sun; 
       <p className="font-medium">{title}</p>
       {children && <div className="max-w-md text-sm text-muted-foreground">{children}</div>}
     </div>
-  )
-}
-
-export function PhaseStepper({ progress }: { progress: RunProgress | null }) {
-  const current = currentPhaseIndex(progress)
-  return (
-    <ol className="flex flex-wrap items-center gap-x-1 gap-y-2" aria-label={progress?.rework ? `Rework ${progress.rework} phases` : "Delivery phases"}>
-      {progress?.rework ? (
-        <li className="mr-1">
-          <span className="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-400"
-            title="Changes to an open PR: requests, failed checks or conflicts. It starts at Build.">
-            Rework {progress.rework}
-          </span>
-        </li>
-      ) : null}
-      {PHASES.map((p, i) => {
-        const state = i < current ? "done" : i === current ? "active" : "todo"
-        return (
-          <li key={p.id} className="flex items-center gap-1" aria-current={state === "active" ? "step" : undefined}>
-            <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium",
-              state === "done" && "bg-primary/12 text-primary",
-              state === "active" && "bg-primary text-primary-foreground shadow-sm",
-              state === "todo" && "bg-muted text-muted-foreground")}>
-              {state === "done" ? <Check className="size-3" /> : state === "active" ? <span className="size-1.5 animate-pulse rounded-full bg-current" /> : null}
-              {p.label}
-            </span>
-            {i < PHASES.length - 1 && <span className={cn("h-px w-3", i < current ? "bg-primary/40" : "bg-border")} />}
-          </li>
-        )
-      })}
-    </ol>
   )
 }

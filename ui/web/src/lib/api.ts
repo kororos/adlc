@@ -111,9 +111,14 @@ export type CiRun = {
   jobs: CiJob[]
 }
 
-export type SettingKey = "merge_train" | "ci_auto_rework" | "keep_prs_current" | "rework_first" | "max_open_prs" | "update_before_merge" | "verify_scope" | "max_parallel_runs" | "ci_one_pr" | "run_time_limit"
+export type AutomationKey = "merge_train" | "ci_auto_rework" | "keep_prs_current" | "rework_first" | "max_open_prs" | "update_before_merge" | "verify_scope" | "max_parallel_runs" | "ci_one_pr" | "run_time_limit"
+// The model switches: model_all and one per delivery step (lib/models.ts).
+export type ModelStep = "lead" | "understand" | "design" | "tests" | "build" | "verify" | "qa" | "review" | "release"
+export type ModelKey = "model_all" | `model_${ModelStep}`
+export type SettingKey = AutomationKey | ModelKey
+// value/project: "" when nothing sets a model switch (the step falls back to the next level).
 export type Setting = { key: SettingKey; value: string; source: "dashboard" | "env" | "adlc.yaml" | "default"; project: string; allowed: string[] }
-export type ProjectAction = "pause" | "resume" | "run_nightly" | `${SettingKey}:${string}` | `prioritize:${number}` | `deprioritize:${number}` | `start:${number}`
+export type ProjectAction = "pause" | "resume" | "run_nightly" | `${SettingKey}:${string}` | `models:${string}` | `prioritize:${number}` | `deprioritize:${number}` | `start:${number}`
 
 export type MergeTrainStatus =
   | "queued" | "updating" | "checks" | "ready" | "merged" | "agent" | "conflicts" | "checking"
@@ -203,7 +208,16 @@ export type Job = {
 }
 // The design's tasks and which ones the implementers finished (build progress).
 export type RunTasks = { total: number; done: string[]; running: string[] }
-export type ActiveRun = { issue: number; title: string; run: Run | null; progress: RunProgress | null; step?: RunStep | null; jobs?: Job[]; tasks?: RunTasks | null }
+export type ActiveRun = { issue: number; title: string; run: Run | null; progress: RunProgress | null; models?: RunModels | null; step?: RunStep | null; jobs?: Job[]; tasks?: RunTasks | null }
+// The models the poller resolved when the run started: every step's (model "adlc" = its agents' own
+// defaults) and where it came from; agents the issue named by name.
+export type ModelSource = "issue" | "dashboard" | "adlc.yaml" | "adlc"
+export type RunModels = {
+  steps: { key: ModelStep; model: string; source: ModelSource }[]
+  agents: { key: string; model: string; source: ModelSource }[]
+  ignored: string[]
+  leadDefault: string | null
+}
 
 export type RunProgress = { phase: string; rework?: number | null; risk: "low" | "medium" | "high" | null; scope?: "affected" | "auto" | "full" | null; tasks: number | null; models?: Record<string, string> | null }
 
@@ -229,6 +243,7 @@ export type Project = Omit<ProjectSummary, "counts" | "snapshotAt" | "attention"
   mergeTrain: MergeTrain | null
   devMissingSecrets: { tag: string; since: string; missing: { name: string; path: string; hint: string; commit?: string; title?: string; pr?: number }[] } | null
   settings: Setting[] | null
+  leadModel: string | null   // ADLC_LEAD_MODEL: the lead's ADLC default
   nightly: Nightly | null
   health: Record<Component, { updated: string | null; last: string; lastSince?: string | null }>
   snapshot: Snapshot | null

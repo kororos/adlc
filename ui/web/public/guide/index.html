@@ -343,26 +343,44 @@ footer { padding-block: 36px; color: var(--muted); font-size: 0.85rem }
 <section id="models"><div class="wrap">
   <header>
     <p class="eyebrow">Reference</p>
-    <h2>Models: defaults per project, a different choice per issue</h2>
-    <p class="lede">Every agent has a default model, picked for its job: the most capable for product and architecture work, a balanced one for writing and reviewing code, a fast one for running commands. Most issues should run on those defaults. When one issue deserves different treatment, say so <b>in the issue</b>: for a redesign of the mobile app's screens, let the most capable model make the design, and keep the implementation on the defaults.</p>
+    <h2>Models: ADLC's defaults, the project's choice, a different one per issue</h2>
+    <p class="lede">Every agent has a default model, picked for its job: the most capable for product and architecture work, a balanced one for writing and reviewing code, a fast one for running commands. A project can choose others for every run from the dashboard (or <code>adlc.yaml</code>), one model for every step or one per step. When one issue deserves different treatment, say so <b>in the issue</b>: for a redesign of the mobile app's screens, let the most capable model make the design, and keep the implementation on the defaults.</p>
   </header>
 
-  <h3 class="stack-sub">How to ask for it</h3>
+  <h3 class="stack-sub">Which one a run gets</h3>
+  <div class="lgrid">
+    <div class="lcard"><h3>First match wins, per step</h3>
+      <ol><li>the issue's <code>## ADLC models</code> section (agent name, step, <code>all</code>)</li>
+        <li>the dashboard's <b>Models for new runs</b> (the step, then every step)</li>
+        <li><code>adlc.yaml → models:</code> (the step, then <code>all</code>)</li>
+        <li>ADLC's default: the agent's own model, <code>ADLC_LEAD_MODEL</code> for the lead</li></ol>
+      <p class="do">Decided when a run starts; a running one keeps its models. A rework is a new run.</p></div>
+    <div class="lcard"><h3>From the dashboard</h3>
+      <p><b>Health → Models for new runs</b> (collapsed to a summary line): <b>One model for every step</b>, or <b>Per step</b>. Each choice shows its <b>Default</b>: what adlc.yaml or ADLC gives that step without it.</p>
+      <div class="code"><pre>adlc set &lt;slug&gt; models opus          # every step
+adlc set &lt;slug&gt; model_design fable   # one step
+adlc set &lt;slug&gt; models default       # back to the project's</pre></div></div>
+    <div class="lcard"><h3>What a run is using</h3>
+      <p>On the <b>Now</b> tab's run card every phase shows its model. Click a phase for its agents, their models and where each came from: the issue, the dashboard, adlc.yaml or ADLC.</p>
+      <p class="do"><code>adlc-models &lt;n&gt;</code> in the runner prints the same before a run.</p></div>
+  </div>
+
+  <h3 class="stack-sub">For one issue</h3>
   <div class="lgrid">
     <div class="lcard"><h3>Add a section to the issue body</h3>
       <div class="code"><pre>## ADLC models
 design: fable
 build: sonnet</pre></div>
-      <p>One <code>&lt;key&gt;: &lt;model&gt;</code> line each. Only the steps or agents you name change; everything else runs on its default.</p>
+      <p>One <code>&lt;key&gt;: &lt;model&gt;</code> line each. Only the steps or agents you name change; everything else runs on the dashboard's, the project's or ADLC's model.</p>
       <p class="do">Edit it any time before the run starts, or before you relabel a PR's issue <code>adlc:ready</code> for a rework: every run reads it again.</p></div>
     <div class="lcard"><h3>Models</h3>
-      <dl><dt><code>fable</code></dt><dd>the most capable; slowest and costliest</dd><dt><code>opus</code></dt><dd>very capable; the default for product and architecture agents</dd><dt><code>sonnet</code></dt><dd>balanced; the default for the lead and for writing, testing and reviewing code</dd><dt><code>haiku</code></dt><dd>fast and cheap; the default for running commands, scouting the code and the release</dd></dl>
+      <dl><dt><code>fable</code></dt><dd>the most capable; slowest and costliest</dd><dt><code>opus</code></dt><dd>very capable; the default for product and architecture agents</dd><dt><code>sonnet</code></dt><dd>balanced; the default for the lead and for writing, testing and reviewing code</dd><dt><code>haiku</code></dt><dd>fast and cheap; the default for running commands, scouting the code and the release</dd><dt><code>adlc</code></dt><dd>ADLC's default for that step (e.g. to undo a project-wide choice)</dd></dl>
       <p class="do">Anything else is ignored, and the run says so in its first comment.</p></div>
     <div class="lcard"><h3>Rules</h3>
       <ul><li>An agent's own name wins over its step: <code>build: sonnet</code> with <code>debugger: opus</code> gives the implementers Sonnet and the debugger Opus.</li>
-        <li>The issue's choice replaces the built-in escalations (the debugger moves to Opus on its last attempt; code review uses Opus on high-risk issues), but only for the agents it names.</li>
-        <li>Only trusted issues: written by a collaborator or by ADLC itself. An outsider's issue runs on the defaults.</li>
-        <li>The run card on the dashboard shows the choices as a badge, the PR body lists them under <b>Models</b>, and History shows what each run cost.</li></ul></div>
+        <li>A chosen model (issue, dashboard or adlc.yaml) replaces the built-in escalations (the debugger moves to Opus on its last attempt; code review uses Opus on high-risk issues) for that step's agents.</li>
+        <li>Only trusted issues: written by a collaborator or by ADLC itself. An outsider's issue runs on the dashboard's, the project's or ADLC's models.</li>
+        <li>The run card shows them on each phase, the PR body lists them under <b>Models</b>, and History shows what each run cost.</li></ul></div>
   </div>
 
   <h3 class="stack-sub">The keys</h3>
@@ -377,7 +395,7 @@ build: sonnet</pre></div>
     <div class="lcard"><span class="lbl c-ready" style="justify-self:start">review</span><p>code-reviewer, and security-reviewer when the risk or the change calls for it.</p><dl><dt>Default</dt><dd>sonnet (code review: Opus on high risk)</dd></dl></div>
     <div class="lcard"><span class="lbl c-ready" style="justify-self:start">release</span><p>release-manager writes the PR body, opens the PR and sets auto-merge.</p><dl><dt>Default</dt><dd>haiku</dd></dl></div>
   </div>
-  <p class="lede" style="margin-top:14px">Agent names work as keys too: <code>codebase-scout</code>, <code>requirements-analyst</code>, <code>feature-architect</code>, <code>test-designer</code>, <code>implementer</code>, <code>debugger</code>, <code>build-runner</code>, <code>qa-engineer</code>, <code>code-reviewer</code>, <code>security-reviewer</code>, <code>release-manager</code>. A better model costs more per run and is usually slower; put it where judgement matters (design, review) rather than where work is mechanical (verify, release).</p>
+  <p class="lede" style="margin-top:14px"><code>all</code> covers every step, the lead included. In an issue, agent names work as keys too: <code>codebase-scout</code>, <code>requirements-analyst</code>, <code>feature-architect</code>, <code>test-designer</code>, <code>implementer</code>, <code>debugger</code>, <code>build-runner</code>, <code>qa-engineer</code>, <code>code-reviewer</code>, <code>security-reviewer</code>, <code>release-manager</code>. A better model costs more per run and is usually slower; put it where judgement matters (design, review) rather than where work is mechanical (verify, release).</p>
 </div></section>
 
 <section id="stacks"><div class="wrap">

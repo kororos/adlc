@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# adlc-models [<issue>]: the models a delivery run of <issue> uses, resolved the way the poller does when it
+# starts one: the issue's "## ADLC models" section (trusted issues only), the dashboard's model switches
+# (adlc set <slug> model_<step>), adlc.yaml's `models:`, then ADLC's defaults. Prints one JSON object:
+#   {"steps":{"<step>":{"model","source"}}, "agents":{…}, "ignored":[…], "lead_default":"<m>",
+#    "arg":"design=fable,build=sonnet"}      (arg: what the poller passes to /adlc-core:deliver as --models)
+# Without an issue: the project's models for new runs (no issue section).
+# For interactive delivery runs, which the poller didn't start; read-only.
+set -uo pipefail
+ADLC_POLLER_LIB=1
+# shellcheck source=adlc-poller
+source /usr/local/bin/adlc-poller
+ADLC_COMPONENT=models
+case ${1:-} in
+  -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  "") j=$(run_models 0 "") ;;
+  *) [[ $1 =~ ^[0-9]{1,7}$ ]] || { echo "usage: adlc-models [<issue>]" >&2; exit 2; }
+     j=$(run_models "$1") ;;
+esac
+jq -c --arg arg "$(models_arg "$j")" '. + {arg: $arg}' <<<"$j"

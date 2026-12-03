@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { ArrowUpToLine, ChevronRight, GitPullRequest, Layers } from "lucide-react"
 import { useState } from "react"
 import { EmptyState } from "@/components/chrome"
+import { Chip, Info } from "@/components/expand"
 import { StateBadge } from "@/components/status"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
@@ -32,9 +33,10 @@ export function EpicsTab({ p, epics }: { p: Project; epics: EpicItem[] }) {
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
-        <span>
-          {epics.length} open epics{next.length ? <> · run next: {next.map((e) => `#${e.number}`).join(", ")}</> : null}
-          {" · "}Run next on an epic starts its sub-issues before the others (dependencies and the PR limit still apply).
+        <span className="flex flex-wrap items-center gap-1.5">
+          <Chip icon={Layers}>{epics.length} open epics</Chip>
+          {next.length ? <Chip icon={ArrowUpToLine} tone="primary">run next: {next.map((e) => `#${e.number}`).join(", ")}</Chip> : null}
+          <Info>Run next on an epic starts its sub-issues before the others (dependencies and the PR limit still apply).</Info>
         </span>
         {done > 0 && (
           <label className="flex items-center gap-2">

@@ -122,6 +122,13 @@ autonomy:
   # ci_one_pr: on                        # ADLC CI runs one PR's checks to the end before the next PR's (needs adlc-group-{0} in the runner variables)
   retries: { build: 3, qa: 2, review: 2 }
 
+# The models delivery runs use (fable, opus, sonnet, haiku, or adlc for ADLC's default). Without this section
+# every agent runs on its own default. The dashboard's Health → Models (adlc set <slug> model_<step>) overrides
+# it, and an issue's "## ADLC models" section overrides both.
+# models:
+#   all: sonnet                          # every step not named below, the lead included
+#   design: opus                         # steps: lead understand design tests build verify qa review release
+
 network:
   mode: audit                            # open | audit | allowlist (unattended runs)
   extra_domains: []                      # project-specific additions to core + stack-pack lists

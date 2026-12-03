@@ -1,23 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useNavigate } from "@tanstack/react-router"
 import {
-  Activity, CircleCheck, CircleUserRound, CircleX, ClipboardList, Clock, ExternalLink, GitPullRequest,
+  Bot, CircleCheck, CirclePlay, CircleUserRound, Flag, Hourglass, ScrollText, CircleX, ClipboardList, Clock, ExternalLink, GitPullRequest,
   ArrowUpToLine, Bug, HeartPulse, History, Inbox, KeyRound, Layers, ListOrdered, Network, MessageCircleQuestion, OctagonAlert, PartyPopper, Radio, Rocket, Server, TrainFront, Workflow,
 } from "lucide-react"
 import { useState } from "react"
-import { EmptyState, PhaseStepper, Stat } from "@/components/chrome"
+import { Chip, ExpandCard, ExpandSection, Info } from "@/components/expand"
+import { useOpen } from "@/lib/use-open"
+import { EmptyState, Stat } from "@/components/chrome"
 import { ActivityPanel } from "@/components/activity"
-import { RunNow } from "@/components/run-now"
+import { RunCard } from "@/components/run-card"
 import { AutomationCard } from "@/components/automation"
+import { ModelsCard } from "@/components/models"
 import { HostsCard } from "@/components/hosts"
 import { NightlyCard } from "@/components/nightly"
 import { CiTab } from "@/components/ci"
 import { DependencyGraph } from "@/components/dependency-graph"
 import { EpicRunNext, EpicsTab } from "@/components/epics"
-import { ComponentLog, RunLog } from "@/components/logs"
+import { ComponentLog } from "@/components/logs"
 import { Freshness, PauseControl, PipelineBadge, StateBadge } from "@/components/status"
 import { Badge } from "@/components/ui/badge"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useSidebar } from "@/components/ui/sidebar"
@@ -115,44 +118,14 @@ function NowTab({ p }: { p: Project }) {
         </EmptyState>
       ) : (<>
       {p.active.length > 1 && (
-        <div className="flex gap-2">{p.active.map((x, i) => (
+        <div className="flex flex-wrap gap-2">{p.active.map((x, i) => (
           <button key={x.issue} onClick={() => setSelected(i)}
-            className={cn("rounded-full px-3 py-1 text-sm", i === selected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground")}>#{x.issue}</button>
+            className={cn("inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-sm", i === selected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:text-foreground")}>
+            <Bot className="size-3.5" /><span className="font-mono">#{x.issue}</span><span className="text-xs opacity-80">{currentPhaseLabel(x.progress).split(" · ")[0]}</span>
+          </button>
         ))}</div>
       )}
-      <Card id="run-card" className="scroll-mt-4">
-        <CardHeader className="gap-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <CardTitle className="text-lg"><span className="font-mono text-muted-foreground">#{a.issue}</span> {a.title}</CardTitle>
-              <CardDescription className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-                {a.run && <span className="inline-flex items-center gap-1"><Clock className="size-3.5" />started {ago(a.run.started)}</span>}
-                {a.run && <span className="inline-flex items-center gap-1"><Activity className="size-3.5" />last output {ago(a.run.updated)}</span>}
-                {a.progress?.tasks ? <span>{a.progress.tasks} tasks</span> : null}
-                {a.run && <Link to="/p/$slug/runs/$file" params={{ slug: p.slug, file: a.run.file }} className="text-primary hover:underline">open full log</Link>}
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {a.progress?.scope && (
-                <Badge variant="outline" title={a.progress.scope === "full" ? "The agent's verifies run the full test suite"
-                  : a.progress.scope === "auto" ? "Full test suite if the design rates it high risk, else the affected tests"
-                  : "The agent's verifies run the affected tests; CI runs the full suite"}>
-                  {a.progress.scope === "full" ? "full tests" : a.progress.scope === "auto" ? "tests: auto" : "affected tests"}
-                </Badge>
-              )}
-              {a.progress?.risk && <RiskBadge risk={a.progress.risk} />}
-              {a.progress?.models && (
-                <Badge variant="outline" title="The issue's ADLC models section: these steps or agents run on the model named; the others on their defaults">
-                  {Object.entries(a.progress.models).map(([k, v]) => `${k}: ${v}`).join(" · ")}
-                </Badge>
-              )}
-            </div>
-          </div>
-          <PhaseStepper progress={a.progress} />
-          <RunNow a={a} />
-        </CardHeader>
-        <CardContent>{a.run ? <RunLog slug={p.slug} file={a.run.file} /> : <p className="text-muted-foreground">Waiting for the first output…</p>}</CardContent>
-      </Card>
+      <RunCard p={p} a={a} />
       </>)}
     </div>
   )
@@ -200,7 +173,7 @@ function EpicsCard({ p, epics }: { p: Project; epics: EpicItem[] }) {
   return (
     <Card className="gap-0 py-0">
       <div className="flex items-center justify-between border-b px-4 py-2.5">
-        <h3 className="text-sm font-semibold">Epics on run next</h3>
+        <h3 className="flex items-center gap-2 text-sm font-semibold"><Layers className="size-4 text-primary" />Epics on run next</h3>
         <Link to="/p/$slug" params={{ slug: p.slug }} search={{ tab: "epics" }} className="text-xs text-muted-foreground hover:text-primary">
           {next.length ? "all epics →" : "none: choose one in Epics →"}
         </Link>
@@ -237,11 +210,8 @@ function QueueTab({ p, items, wip, epics }: { p: Project; items: QueueItem[]; wi
         </p>
       )}
       {groups.map((g, gi) => (
-        <Card key={`${g.milestone}-${gi}`} className="gap-0 py-0">
-          <div className="flex items-center justify-between border-b px-4 py-2.5">
-            <h3 className="text-sm font-semibold">{g.milestone || "No milestone"}</h3>
-            <span className="text-xs text-muted-foreground">{g.items.length} issues</span>
-          </div>
+        <ExpandCard key={`${g.milestone}-${gi}`} id={`queue:${p.slug}:${g.milestone}`} defaultOpen icon={Flag} title={g.milestone || "No milestone"}
+          summary={<MilestoneChips items={g.items} />} bodyClassName="p-0">
           <Table>
             <TableHeader><TableRow>
               <TableHead className="w-12 pl-4">Order</TableHead><TableHead>Issue</TableHead><TableHead className="w-32">State</TableHead>
@@ -272,10 +242,23 @@ function QueueTab({ p, items, wip, epics }: { p: Project; items: QueueItem[]; wi
               ))}
             </TableBody>
           </Table>
-        </Card>
+        </ExpandCard>
       ))}
     </div>
   )
+}
+
+// A milestone's issues at a glance: how many are moving, startable, waiting for you or queued.
+function MilestoneChips({ items }: { items: QueueItem[] }) {
+  const n = (...st: QueueItem["state"][]) => items.filter((i) => st.includes(i.state)).length
+  const flight = n("in-progress", "pr-open"), ready = n("ready"), you = n("owner", "needs-info", "blocked", "needs-human-review"), queued = n("queued")
+  return <>
+    <Chip icon={ListOrdered}>{items.length} issues</Chip>
+    {flight > 0 && <Chip icon={Bot} tone="primary">{flight} in flight</Chip>}
+    {ready > 0 && <Chip icon={CirclePlay} tone="ok">{ready} ready</Chip>}
+    {you > 0 && <Chip icon={CircleUserRound} tone="warn">{you} need you</Chip>}
+    {queued > 0 && <Chip icon={Hourglass}>{queued} queued</Chip>}
+  </>
 }
 
 // Approved agent PRs, merged one after another by ADLC (re-approval needed when code changed after approval).
@@ -384,8 +367,8 @@ function AttentionTab({ p }: { p: Project }) {
           </a>
         ))}
       </Section>
-      <Section icon={Bug} title="New issues to triage" count={triage.length} empty="No flaky test, regression, spike or unlabelled issue is waiting for your decision.">
-        <p className="-mt-1 text-sm text-muted-foreground">Open issues with no pipeline state: flaky tests, regressions and spikes the agents or the nightly opened, and any issue opened without an ADLC label (<b>no label</b>). They don't start until you start them; close the ones you don't want.</p>
+      <Section icon={Bug} title="New issues to triage" count={triage.length} empty="No flaky test, regression, spike or unlabelled issue is waiting for your decision."
+        info={<>Open issues with no pipeline state: flaky tests, regressions and spikes the agents or the nightly opened, and any issue opened without an ADLC label (<b>no label</b>). They don't start until you start them; close the ones you don't want.</>}>
         {triage.map((t) => <TriageCard key={t.number} p={p} item={t} />)}
       </Section>
       <Section icon={OctagonAlert} title="Blocked runs and questions" count={s.attention.length} empty="Nothing is blocked or waiting for an answer.">
@@ -468,12 +451,12 @@ function ChecksBadge({ state }: { state: string | null }) {
   )
 }
 
-function Section({ icon: Icon, title, count, empty, children }: { icon: typeof Inbox; title: string; count: number; empty: string; children: React.ReactNode }) {
+// A Needs you section: folded when it's empty, open when something waits.
+function Section({ icon, title, count, empty, info, children }: { icon: typeof Inbox; title: string; count: number; empty: string; info?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="grid gap-3">
-      <h2 className="flex items-center gap-2 font-semibold"><Icon className="size-4 text-primary" />{title}{count ? <Badge variant="secondary">{count}</Badge> : null}</h2>
+    <ExpandSection icon={icon} title={<span className="inline-flex items-center gap-1.5">{title}{info && <Info>{info}</Info>}</span>} count={count} defaultOpen={count > 0}>
       {count ? children : <p className="text-sm text-muted-foreground">{empty}</p>}
-    </section>
+    </ExpandSection>
   )
 }
 
@@ -553,16 +536,18 @@ function DockerUsage({ dockerUsage }: { dockerUsage: Project["dockerUsage"] }) {
 
 function HealthTab({ p }: { p: Project }) {
   const [log, setLog] = useState<Component>("poller")
+  const [logOpen, setLogOpen] = useOpen(`log:${p.slug}`, false)
   return (
     <div className="grid gap-4">
+      <ModelsCard p={p} />
       <AutomationCard p={p} />
       <NightlyCard p={p} />
       <HostsCard />
       <DockerUsage dockerUsage={p.dockerUsage} />
       <div className="grid gap-3 md:grid-cols-3">
         {COMPONENTS.map((c) => (
-          <button key={c.id} type="button" onClick={() => setLog(c.id)}
-            className={cn("grid gap-2 rounded-xl border bg-card p-4 text-left transition-colors hover:border-primary/40", log === c.id && "border-primary ring-2 ring-primary/15")}>
+          <button key={c.id} type="button" onClick={() => { setLog(c.id); setLogOpen(true) }}
+            className={cn("grid gap-2 rounded-xl border bg-card p-4 text-left transition-colors hover:border-primary/40", logOpen && log === c.id && "border-primary ring-2 ring-primary/15")}>
             <span className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-2 font-medium"><Server className="size-4 text-primary" />{c.name}</span>
               <Freshness iso={p.health[c.id].updated} staleAfterMin={c.staleAfterMin} />
@@ -573,10 +558,10 @@ function HealthTab({ p }: { p: Project }) {
         ))}
       </div>
       {!p.loggedIn && <p className="text-sm text-amber-600">Remote Control isn't logged in: run <code>adlc login {p.slug}</code> on the dev server.</p>}
-      <Card>
-        <CardHeader><CardTitle>{COMPONENTS.find((c) => c.id === log)?.name} log</CardTitle></CardHeader>
-        <CardContent><ComponentLog key={log} slug={p.slug} component={log} /></CardContent>
-      </Card>
+      <ExpandCard icon={ScrollText} title={`${COMPONENTS.find((c) => c.id === log)?.name} log`} open={logOpen} onOpenChange={setLogOpen}
+        summary={<span className="truncate font-mono">{p.health[log].last || "no log yet"}</span>}>
+        <ComponentLog key={log} slug={p.slug} component={log} />
+      </ExpandCard>
     </div>
   )
 }

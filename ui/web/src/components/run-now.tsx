@@ -1,4 +1,4 @@
-import { CircleCheck, CircleX, LoaderCircle } from "lucide-react"
+import { Bot, CircleCheck, CircleX, LoaderCircle } from "lucide-react"
 import type { ActiveRun, Job, JobSegment, RunTasks } from "@/lib/api"
 import { ago, duration, elapsedMs } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -15,11 +15,11 @@ export function RunNow({ a }: { a: ActiveRun }) {
   if (!a.step && !jobs.length && !building) return null
   const [current, ...earlier] = jobs
   return (
-    <div className="grid gap-2 rounded-lg border bg-muted/30 p-3 text-sm">
+    <div className="grid gap-2 rounded-lg border bg-card p-3 text-sm">
       {building && a.tasks && <TasksRow t={a.tasks} />}
       {a.step?.parallel && a.step.parallel.length > 1 && (
         <div className="grid gap-1">
-          <p><span className="text-muted-foreground">Now: </span><span className="font-medium">{a.step.parallel.length} subagents at once</span></p>
+          <p className="flex items-center gap-1.5"><Bot className="size-4 text-primary" /><span className="font-medium">{a.step.parallel.length} subagents at once</span></p>
           {a.step.parallel.map((x, i) => (
             <div key={i} className="grid gap-0.5 pl-3">
               <p className="text-xs"><span className="font-medium">{x.agent}</span>{x.what && <> · {x.what}</>}{x.since && <span className="text-muted-foreground"> · since {ago(x.since)}</span>}</p>
@@ -34,8 +34,8 @@ export function RunNow({ a }: { a: ActiveRun }) {
         </div>
       )}
       {a.step && !(a.step.parallel && a.step.parallel.length > 1) && (
-        <p>
-          <span className="text-muted-foreground">Now: </span>
+        <p className="flex flex-wrap items-center gap-x-1.5">
+          <Bot className="size-4 text-primary" />
           <span className="font-medium">{a.step.agent}</span>
           {a.step.what && <> · {a.step.what}</>}
           {a.step.since && <span className="text-muted-foreground"> · since {ago(a.step.since)}</span>}
