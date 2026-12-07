@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# adlc-keepalive <heartbeat-file> <command> [args…]: keeps a long-running runner component going (the
+# entrypoint starts the poller with it).
+#   - The command exits (a crash, a FATAL): logged with its exit status, started again after 10 s.
+#   - Its heartbeat file ("<epoch> <step>", rewritten at every step of its loop) is older than ADLC_STALE_MIN
+#     minutes (default 20): it's stuck. Logged with the step and the commands it's waiting on, then those
+#     commands and the component are stopped and it starts again. The poller's delivery runs (state/running/
+#     <n>.pid, started in the background) and everything under them keep going; the new poller sees them as
+#     running.
+# Before this, a poller that hung stayed hung (26 h on 2026-12-05, waiting at a git password prompt) and one
+# that exited stayed gone, until `adlc restart`.
+set -uo pipefail
+ADLC_COMPONENT=keepalive
+# shellcheck source=adlc-lib.sh
+source /usr/local/bin/adlc-lib.sh
+
+[ $# -ge 2 ] || die "usage: adlc-keepalive <heartbeat-file> <command> [args…]"
+HB=$1; shift
+NAME=$(basename "$1")
+STALE=${ADLC_STALE_S:-$(( ${ADLC_STALE_MIN:-20} * 60 ))}
+CHECK=${ADLC_KEEPALIVE_CHECK_S:-30}
+
+# The processes under <pid>, except delivery runs and everything under them: "pid elapsed-seconds command".
+waiting_on() { # waiting_on <pid>
+  local runs=" " f
+  for f in "$STATE_DIR"/running/*.pid; do [ -e "$f" ] && runs+="$(cat "$f" 2>/dev/null) "; done
+  ps -e -o pid=,ppid=,etimes=,args= 2>/dev/null | awk -v root="$1" -v runs="$runs" '
+    { pid=$1; ppid[pid]=$2; age[pid]=$3; $1=$2=$3=""; sub(/^ +/, ""); cmd[pid]=$0; order[++n]=pid }
+    END {
+      for (i = 1; i <= n; i++) {
+        p = order[i]; keep = 0
+        for (q = ppid[p]; q != "" && q != 0 && q != 1; q = ppid[q]) {
+          if (index(runs, " " q " ")) { keep = 0; break }
+          if (q == root) { keep = 1; break }
+        }
+        if (keep && !index(runs, " " p " ")) print p, age[p], substr(cmd[p], 1, 160)
+      }
+    }'
+}
+
+stop() { # stop <pid>: the component and what it's waiting on (TERM, then KILL after 10 s)
+  local pids
+  pids="$(waiting_on "$1" | cut -d' ' -f1 | tr '\n' ' ')$1"
+  # shellcheck disable=SC2086  # one pid per word
+  kill -TERM $pids 2>/dev/null
+  sleep 10
+  # shellcheck disable=SC2086
+  kill -KILL $pids 2>/dev/null
+  wait "$1" 2>/dev/null
+}
+
+while :; do
+  "$@" &
+  pid=$! started=$(date +%s)
+  while sleep "$CHECK"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid"; rc=$?
+      log "WARN: $NAME exited (status $rc); starting it again in 10s"
+      break
+    fi
+    read -r beat step <"$HB" 2>/dev/null || { beat=0; step=unknown; }
+    [[ $beat =~ ^[0-9]+$ ]] || beat=0
+    [ "$beat" -ge "$started" ] || beat=$started     # a heartbeat from before this start doesn't count
+    age=$(( $(date +%s) - beat ))
+    [ "$age" -ge "$STALE" ] || continue
+    what=$(waiting_on "$pid" | awk '{ pid=$1; s=$2; $1=$2=""; sub(/^ +/, ""); printf "%s%s (pid %s, %dm)", sep, $0, pid, s / 60; sep="; " }')
+    log "WARN: $NAME stuck for $(( age / 60 ))m in step '${step}' (last heartbeat $(date -u -d "@$beat" +%FT%TZ)); waiting on: ${what:-nothing it started}. Restarting it; delivery runs keep going"
+    stop "$pid"
+    break
+  done
+  sleep 10
+done

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # ADLC poller: promotes unblocked issues, launches unattended delivery runs (claude -p)
 # in per-run git worktrees, handles rate limits, and cleans up after merges.
+# Intentional throughout, so not flagged: jq programs and GraphQL queries in single quotes (SC2016), and
+# `cmd && log … || log …`, where the fallback after a failed log is harmless (SC2015).
+# shellcheck disable=SC2016,SC2015
 set -uo pipefail
 ADLC_COMPONENT=poller
 # shellcheck source=adlc-lib.sh
@@ -16,6 +19,15 @@ RUN_TIMEOUT=${ADLC_RUN_TIMEOUT:-4h}
 LEAD_MODEL=${ADLC_LEAD_MODEL:-sonnet}
 LOG_RETENTION_DAYS=${ADLC_LOG_RETENTION_DAYS:-7}
 R="$ADLC_REPO"
+
+# Every gh call here has a time limit (GH_TIMEOUT, see adlc-lib.sh): a stalled connection fails that call
+# instead of stopping the loop. timeout runs the gh wrapper from PATH, not this function.
+gh() { timeout -k 10 "$GH_TIMEOUT" gh "$@"; }
+
+# ── Liveness ──────────────────────────────────────────────────────────────────
+# state/heartbeat: "<epoch> <step>", written at every step of the main loop. adlc-keepalive restarts a poller
+# whose heartbeat is too old (and says which step it was in); the dashboard's Health tab shows it.
+beat() { printf '%s %s\n' "$(date +%s)" "$1" >"$STATE_DIR/heartbeat.tmp" 2>/dev/null && mv -f "$STATE_DIR/heartbeat.tmp" "$STATE_DIR/heartbeat" 2>/dev/null; return 0; }
 
 label() { # label <issue> <remove> <add>
   gh issue edit "$1" -R "$R" ${2:+--remove-label "$2"} ${3:+--add-label "$3"} >/dev/null 2>&1 && return 0
@@ -116,7 +128,7 @@ promote_queued() {
 prepare_worktree() { # prepare_worktree <n> <title>  → prints worktree path
   local n=$1 title=$2 wt="$RUNS_DIR/$1" existing b nb
   if [ -d "$wt/.git" ] || [ -f "$wt/.git" ]; then
-    git -C "$wt" fetch --quiet origin 2>/dev/null || true
+    call "$GIT_TIMEOUT" git -C "$wt" fetch --quiet origin || log "WARN: #$n: could not fetch into its worktree ($ERR); starting from what it has"
     echo "$wt"; return 0
   fi
   b=$(default_branch)
@@ -127,20 +139,29 @@ prepare_worktree() { # prepare_worktree <n> <title>  → prints worktree path
   else
     nb="adlc/$n-$(slugify <<<"$title")"
     # Created on GitHub from the issue (createLinkedBranch), so the issue's Development sidebar shows it from
-    # the start: a branch pushed with git is never linked to an issue. If that fails, a local branch as before.
-    if gh issue develop "$n" -R "$R" --name "$nb" --base "$b" >/dev/null 2>&1 \
-       && git -C "$REPO_DIR" fetch --quiet origin "+refs/heads/$nb:refs/remotes/origin/$nb" 2>/dev/null; then
+    # the start: a branch pushed with git is never linked to an issue. Run inside the clone: with --base, gh
+    # records the base in the local git config after creating the branch (branch.<name>.gh-merge-base, which
+    # `gh pr create` in the run's worktree reads) and fetches the new branch; from a directory that isn't a git
+    # repository that step failed ("not in a git directory") and gh exited non-zero although the branch was
+    # created and linked. The branch counts as created whenever it can be fetched, whatever gh's exit code.
+    # If it really can't be created, a local branch as before, with gh's reason.
+    local gh_err=""
+    call "$GH_TIMEOUT" env -C "$REPO_DIR" gh issue develop "$n" -R "$R" --name "$nb" --base "$b" || gh_err="gh issue develop: $ERR"
+    if call "$GIT_TIMEOUT" git -C "$REPO_DIR" fetch --quiet origin "+refs/heads/$nb:refs/remotes/origin/$nb"; then
+      [ -z "$gh_err" ] || log "#$n: $gh_err, but the linked branch $nb exists on GitHub: using it"
       git -C "$REPO_DIR" worktree add --quiet -B "$nb" "$wt" "origin/$nb" >/dev/null 2>&1 || return 1
     else
-      log "#$n: could not create a linked branch on GitHub; using a local branch (not shown on the issue)"
+      log "#$n: could not create a linked branch on GitHub (${gh_err:-gh issue develop worked, but fetching $nb failed: $ERR}); using a local branch (not shown on the issue)"
       git -C "$REPO_DIR" worktree add --quiet -b "$nb" "$wt" "origin/$b" >/dev/null 2>&1 || return 1
     fi
   fi
   echo "$wt"
 }
 
-post_run() { # post_run <n> <exit-code> <jsonl> <stderr>
-  local n=$1 rc=$2 out=$3 err=$4 init_errors result reset
+# duration_s <4h|360m|90s|1d|600>: seconds.
+duration_s() { local v=${1%[smhd]}; case $1 in *d) echo $((v * 86400)) ;; *h) echo $((v * 3600)) ;; *m) echo $((v * 60)) ;; *) echo "$v" ;; esac; }
+post_run() { # post_run <n> <exit-code> <jsonl> <stderr> [time-limit seconds-it-ran]
+  local n=$1 rc=$2 out=$3 err=$4 tl=${5:-} ran=${6:-0} init_errors result reset ended
   if [ -f "$STATE_DIR/takeover/$n" ]; then
     rm -f "$STATE_DIR/takeover/$n"
     log "#$n: taken over by an interactive session; leaving labels as they are"
@@ -161,9 +182,13 @@ post_run() { # post_run <n> <exit-code> <jsonl> <stderr>
     return
   fi
   if has_label "$n" adlc:in-progress; then
-    # deliver didn't reach a terminal label: crash, timeout or tool failure
-    log "#$n: run ended without a terminal state (exit $rc)"
-    comment "$n" "ADLC runner: the delivery run ended unexpectedly (exit $rc). Last result: \`${result:0:300}\`. Log: \`$out\` on the runner. Relabel \`adlc:ready\` to retry; it resumes from the last pushed phase."
+    # deliver didn't reach a terminal label: the run time limit (timeout(1) exits 124, or 137 when it had to
+    # kill; 137 is also an out-of-memory kill, so only when the run lasted that long), a crash or a tool failure
+    if [ -n "$tl" ] && { [ "$rc" = 124 ] || { [ "$rc" = 137 ] && [ "$ran" -ge "$(duration_s "$tl")" ]; }; }; then
+      ended="hit the run time limit ($tl)"
+    else ended="ended without a terminal state (exit $rc)"; fi
+    log "#$n: run $ended"
+    comment "$n" "ADLC runner: the delivery run $ended. Last result: \`${result:0:300}\`. Log: \`$out\` on the runner. Relabel \`adlc:ready\` to retry; it resumes from the last pushed phase.$([ "$rc" = 124 ] && [ -n "$tl" ] && echo " To give runs longer, raise the run time limit (dashboard: Health → Automation).")"
     label "$n" adlc:in-progress adlc:blocked
   else
     clear_backoff
@@ -368,16 +393,17 @@ launch() { # launch <n> <title>
   [ "$(jq '.ignored | length' <<<"$models")" = 0 ] \
     || log "#$n: ignored in its ADLC models section: $(jq -r '.ignored | join(", ")' <<<"$models") (keys: all, $MODEL_STEPS or an agent's name; models: $MODEL_VALUES)"
   # The time limit (run_time_limit): a timeout(1) duration (4h, 360m), or off for none.
-  local limit tmo=()
+  local limit tmo=() tl=""
   limit=$(setting run_time_limit)
   case $limit in
     off|0|none|unlimited) limit="no time limit" ;;
     *) [[ $limit =~ ^[1-9][0-9]*[smhd]?$ ]] || { log "WARN: run_time_limit '$limit' is not a duration (e.g. 4h, 360m): using 4h"; limit=4h; }
-       tmo=(timeout --kill-after=60 "$limit"); limit="time limit $limit" ;;
+       tmo=(timeout --kill-after=60 "$limit"); tl=$limit; limit="time limit $limit" ;;
   esac
   log "#$n: starting delivery${pr_state:+ (rework of its open PR)}, $scope verify, $limit, in $wt, lead on $model${margs:+, models $margs}"
   (
     cd "$wt" || exit 1
+    started=$(date +%s)
     ADLC_MODE=unattended ADLC_RUN=$n \
     ADLC_PROJECT_DOMAIN="$ADLC_SLUG.${ADLC_BASE_DOMAIN:-lan}" \
     ADLC_PROTECTED_BRANCHES="${protected:-main|master}" \
@@ -393,7 +419,7 @@ launch() { # launch <n> <title>
         --output-format stream-json --verbose \
         >"$out" 2>"$err"
     rc=$?
-    post_run "$n" "$rc" "$out" "$err"
+    post_run "$n" "$rc" "$out" "$err" "$tl" "$(( $(date +%s) - started ))"
     rm -f "$STATE_DIR/running/$n.pid" "$STATE_DIR/running/$n.models.json"
   ) &
   echo $! >"$STATE_DIR/running/$n.pid"
@@ -559,15 +585,24 @@ request_rework() { # request_rework <pr> <issue> <head sha> <what> <comment> [al
     from=adlc:blocked
   fi
   f=$(rework_file "$pr" "${6:+conflicts}")
-  grep -qx "$sha" "$f" 2>/dev/null && return 0         # this commit was handled already
+  # <f>: the head commits sent back for an automatic rework, one per line (their count is the reworks used);
+  # <f>.human: the head commits seen after they were used up. Pushes while it waits for a person (yours, or
+  # from an interactive session) go there, so they never count as reworks.
+  grep -qx "$sha" "$f" "$f.human" 2>/dev/null && return 0   # this commit was handled already
   tried=$(grep -c . "$f" 2>/dev/null || true); tried=${tried:-0}
   if [ "$tried" -ge "$max" ]; then
+    if has_label "$n" adlc:needs-human-review; then
+      # Already waiting for a person: note the new commit once, no new comment.
+      echo "$sha" >>"$f.human"
+      log "#$n: PR #$pr: $what on ${sha:0:7}; still waiting for a person ($tried automatic rework(s) used)"
+      return 0
+    fi
     # Recorded only once the issue carries the label: until then no agent and no person is asked to act,
     # and the merge train would wait for a rework that never comes. A failed relabel is retried next cycle.
     label "$n" "" adlc:needs-human-review || return 0
-    echo "$sha" >>"$f"
+    echo "$sha" >>"$f.human"
     gh pr comment "$pr" -R "$R" --body "ADLC: $what on \`${sha:0:7}\` after $tried automatic rework(s). Leaving it to a person." >/dev/null 2>&1 || true
-    log "#$n: PR #$pr: $what after $tried rework(s); needs human review"
+    log "#$n: PR #$pr: $what on ${sha:0:7} after $tried automatic rework(s); needs human review"
     return 0
   fi
   if ! grep -qx "$sha" "$f.commented" 2>/dev/null; then
@@ -810,7 +845,7 @@ auto_tiers_json() {
 # blocked issue back, see request_rework). A person relabelling the issue adlc:ready for another rework,
 # queued or under way, clears both.
 agent_wont_rework() { # agent_wont_rework <pr> <issue> <conflicts|failed>
-  local max tried labels kind=""; [ "$3" = conflicts ] && kind=conflicts; max=$(rework_max "$kind")
+  local max tried labels f kind=""; [ "$3" = conflicts ] && kind=conflicts; max=$(rework_max "$kind")
   why=""
   labels=,$(gh issue view "$2" -R "$R" --json labels --jq '[.labels[].name] | join(",")' 2>/dev/null),
   # A rework that is queued or under way comes first, even with adlc:needs-human-review still on the issue
@@ -822,7 +857,10 @@ agent_wont_rework() { # agent_wont_rework <pr> <issue> <conflicts|failed>
       why="#$2 is adlc:blocked, the agent found nothing to fix (its comment on #$2 says why): re-run the checks if they're flaky, or fix it on the branch, then relabel #$2 adlc:ready"
       return 0
     fi
-    tried=$(grep -c . "$(rework_file "$1" "$kind")" 2>/dev/null); [ "${tried:-0}" -gt "$max" ] || return 1
+    # Used up: a commit was flagged for a person after the last automatic rework (<f>.human), or, in counter
+    # files from before that file existed, more lines than reworks allowed.
+    f=$(rework_file "$1" "$kind")
+    tried=$(grep -c . "$f" 2>/dev/null); [ -s "$f.human" ] || [ "${tried:-0}" -gt "$max" ] || return 1
   fi
   why="automatic reworks used up: fix it on the branch, or relabel #$2 adlc:ready for another agent rework"
 }
@@ -833,6 +871,11 @@ train_waiting() { # train_waiting <pr>
 # The PR's title comes from merge_train's loop ($title): the dashboard keeps showing it after the merge,
 # when the PR is no longer in its list of open PRs.
 train_entry() { jq -cn --argjson pr "$1" --argjson issue "$2" --arg status "$3" --arg detail "${4:-}" --arg title "${title:-}" '{pr:$pr,issue:$issue,title:$title,status:$status,detail:$detail}'; }
+# A head GitHub refused to merge is retried after 5, then 15 minutes; after MERGE_REFUSALS_MAX refusals it's
+# left to you (needs-you) and stops holding up the PRs behind it. Refusals: state/ci_rework/refused-<pr>,
+# "<head> <epoch> <reason>" per refusal.
+MERGE_REFUSALS_MAX=${ADLC_MERGE_REFUSALS_MAX:-3}
+refusal_wait() { case $1 in 0) echo 0 ;; 1) echo 300 ;; *) echo 900 ;; esac; }
 merge_train() {
   local why mode rows pr branch head base mergeable hold approved approvedAt changes risk automerge tiers n front="" entries=() status detail behind checks overlap f
   mode=$(train_mode)
@@ -956,18 +999,45 @@ Please review those changes and approve again to put it back in the merge train 
         local how="green and up to date"
         [ "${behind:-0}" -gt 0 ] && how="green; $behind commit(s) behind $base, none touching its changes"
         if [ "$mode" = on ]; then
+          # A head GitHub refused to merge before: wait (refusal_wait), or leave it to you after MERGE_REFUSALS_MAX.
+          local rf="$CI_DIR/refused-$pr" refusals last left reason
+          refusals=$(grep -c "^$head " "$rf" 2>/dev/null || true); refusals=${refusals:-0}
+          last=$(grep "^$head " "$rf" 2>/dev/null | tail -1)
+          reason=$(cut -d' ' -f3- <<<"$last"); left=$(( $(cut -d' ' -f2 <<<"$last") + $(refusal_wait "$refusals") - $(date +%s) ))
+          if [ "$refusals" -ge "$MERGE_REFUSALS_MAX" ]; then
+            status=needs-you; front=""
+            detail="GitHub refused to merge it $refusals times: $reason. Merge it yourself, or fix what GitHub asks for (a new commit retries). Later PRs go ahead meanwhile"
+          elif [ "$refusals" -gt 0 ] && [ "$left" -gt 0 ]; then
+            status=blocked; detail="GitHub refused the merge: $reason; retrying in $(( (left + 59) / 60 )) min"
           # GitHub can merge and still answer with an error (seen during its incidents): check before calling it refused.
-          if gh pr merge "$pr" -R "$R" --squash >/dev/null 2>&1 \
+          elif call "$GH_TIMEOUT" gh pr merge "$pr" -R "$R" --squash \
              || [ "$(gh pr view "$pr" -R "$R" --json state --jq .state 2>/dev/null)" = MERGED ]; then
             status=merged; detail="merged ($how)"; log "merge train: merged PR #$pr (#$n): $how"; front=""
+            rm -f "$rf"
             # The next PR's overlap check needs this merge in the local base; without it, wait a cycle.
-            git -C "$REPO_DIR" fetch --quiet origin "$base" 2>/dev/null || front=$pr
+            call "$GIT_TIMEOUT" git -C "$REPO_DIR" fetch --quiet origin "$base" || front=$pr
           elif [ "${behind:-0}" -gt 0 ]; then
             # Most likely branch protection still requires up-to-date branches: update it the old way.
             status=updating; detail="$behind commit(s) behind $base; GitHub refused to merge it without an update (turn off \"Require branches to be up to date\" for update_before_merge: overlap)"
-            log "WARN: merge train: GitHub refused to merge PR #$pr while behind $base (branch protection requires up-to-date branches?); updating it"
-            gh pr update-branch "$pr" -R "$R" >/dev/null 2>&1 || log "WARN: merge train: could not update PR #$pr"
-          else status=blocked; detail="GitHub refused the merge (branch protection?)"; log "WARN: merge train: GitHub refused to merge PR #$pr"; fi
+            log "WARN: merge train: GitHub refused to merge PR #$pr while behind $base ($ERR); updating it"
+            call "$GH_TIMEOUT" gh pr update-branch "$pr" -R "$R" || log "WARN: merge train: could not update PR #$pr: $ERR"
+          else
+            # Why: gh's error and what GitHub says about the PR (BLOCKED + REVIEW_REQUIRED: a review is required;
+            # BLOCKED with checks green: a required check or rule that isn't met; UNSTABLE, DIRTY, …).
+            reason="$ERR_ALL ($(gh pr view "$pr" -R "$R" --json mergeStateStatus,mergeable,reviewDecision \
+                     --jq '"merge state \(.mergeStateStatus), mergeable \(.mergeable), review \(.reviewDecision // "none")"' 2>/dev/null || echo "PR state unknown"))"
+            echo "$head $(date +%s) $reason" >>"$rf"; refusals=$((refusals + 1))
+            if [ "$refusals" -ge "$MERGE_REFUSALS_MAX" ]; then
+              status=needs-you; front=""
+              detail="GitHub refused to merge it $refusals times: $reason. Merge it yourself, or fix what GitHub asks for (a new commit retries). Later PRs go ahead meanwhile"
+              log "WARN: merge train: GitHub refused to merge PR #$pr (#$n) at ${head:0:7} $refusals times: $reason. Left to you; the PRs behind it go ahead"
+              gh pr comment "$pr" -R "$R" --body "ADLC merge train: GitHub refused to merge this PR at \`${head:0:7}\` $refusals times: $reason.
+Merge it yourself, or fix what GitHub asks for; a new commit puts it back in the train. The PRs behind it go ahead meanwhile." >/dev/null 2>&1 || true
+            else
+              status=blocked; detail="GitHub refused the merge: $reason; retrying in $(( $(refusal_wait "$refusals") / 60 )) min"
+              [ "$refusals" -gt 1 ] || log "WARN: merge train: GitHub refused to merge PR #$pr (#$n) at ${head:0:7}: $reason; retrying in $(( $(refusal_wait "$refusals") / 60 )) min"
+            fi
+          fi
         else status=ready; detail="$how (dry run: would merge it now)"; log "merge train (dry run): would merge PR #$pr (#$n)"; fi
       fi
     fi
@@ -1033,9 +1103,21 @@ write_nightly() {
 # The dashboard (adlc ui) has no GitHub credentials and can't write runner state: it reads a
 # snapshot written here, and asks for actions by dropping request files that are applied here.
 UI_REQUESTS="$ADLC_ROOT/ui/requests/$ADLC_SLUG"
+# A failed refresh keeps the last good snapshot; state/snapshot_error ({"at","error"}) tells the dashboard
+# that it's stale and why. Logged when it starts failing or the error changes, and when it works again.
+snap_err=""
 write_snapshot() {
-  adlc-queue --snapshot "$STATE_DIR/github.json" 2>>"$LOG_DIR/poller.snapshot.err" \
-    || log "WARN: dashboard snapshot failed (see logs/poller.snapshot.err)"
+  local e
+  if e=$(timeout -k 10 300 adlc-queue --snapshot "$STATE_DIR/github.json" 2>&1 >/dev/null); then
+    [ -z "$snap_err" ] || log "dashboard snapshot works again"
+    snap_err=""; rm -f "$STATE_DIR/snapshot_error"; return 0
+  fi
+  [ -n "$e" ] || e="timed out after 300s"
+  printf '%s %s\n' "$(date -u +%FT%TZ)" "$e" >>"$LOG_DIR/poller.snapshot.err"
+  e=$(first_line "$e"); e=${e#adlc-queue: }
+  jq -cn --arg at "$(date -u +%FT%TZ)" --arg error "$e" '{at: $at, error: $error}' >"$STATE_DIR/snapshot_error" 2>/dev/null || true
+  [ "$e" = "$snap_err" ] || log "WARN: dashboard snapshot failed: $e (the dashboard shows the last good one)"
+  snap_err=$e
 }
 # One control action, from the dashboard (adlc-control), the CLI (adlc-ctl) or a request file left by an
 # older dashboard: pause, resume, run_nightly, <switch>:<value|default>, models:<model|adlc|default>,
@@ -1283,6 +1365,7 @@ stop_idle_envs() {
     is_running "$n" && continue
     wt="$RUNS_DIR/$n"
     [ -d "$wt" ] && [ -n "$(find "$wt" -path '*/node_modules' -prune -o -type f -newermt "-$min minutes" -print -quit 2>/dev/null)" ] && continue
+    # shellcheck disable=SC2046  # one --filter per project, split on purpose
     started=$(docker ps -q $(issue_projects "$n" | sed 's/^/--filter label=com.docker.compose.project=/') 2>/dev/null \
       | xargs -r docker inspect -f '{{.State.StartedAt}}' 2>/dev/null | sort | tail -1)
     [ -n "$started" ] && [[ "$started" > "$recent" ]] && continue
@@ -1329,31 +1412,53 @@ ensure_scope_labels() {
 ensure_dirs
 recovered=0
 i=0
+GH_MODE=$(adlc-gh-token --mode 2>/dev/null || echo pat)
+auth_err=""
 while :; do
+  beat start
   if ! repo_ready; then
-    git clone --quiet "https://github.com/$R.git" "$REPO_DIR" 2>/dev/null && log "cloned $R" \
-      || { log "waiting for $R to exist"; sleep "$POLL_INTERVAL"; continue; }
+    if call "$GIT_TIMEOUT" git clone --quiet "https://github.com/$R.git" "$REPO_DIR"; then log "cloned $R"
+    else log "waiting for $R to exist (git clone: $ERR)"; beat nap; sleep "$POLL_INTERVAL"; continue; fi
   fi
-  if [ $((i % 10)) = 0 ] && ! gh api user --silent >/dev/null 2>&1 && ! gh api "repos/$R" --silent >/dev/null 2>&1; then
-    log "ERROR: GitHub rejects the gh_pat token (expired or wrong scope). Fix with 'adlc secrets $ADLC_SLUG' + 'adlc up $ADLC_SLUG'"
+  # GitHub access, every 10th cycle (every cycle while the sync fails). An App installation token can't read
+  # /user, so in app mode only the repo. Logged once per distinct error, and when it works again.
+  if [ $((i % 10)) = 0 ]; then
+    if { [ "$GH_MODE" = pat ] && gh api user --silent >/dev/null 2>&1; } || call "$GH_TIMEOUT" gh api "repos/$R" --silent; then
+      [ -z "$auth_err" ] || log "GitHub access works again"; auth_err=""
+    elif [ "$ERR" != "$auth_err" ]; then
+      auth_err=$ERR
+      if [ "$GH_MODE" = app ]; then
+        log "ERROR: cannot read $R as the GitHub App ($ERR). If GitHub is up: check the app's installation on $R and its key (adlc app $ADLC_SLUG), then adlc up $ADLC_SLUG"
+      else
+        log "ERROR: GitHub rejects the gh_pat token ($ERR): expired or wrong scope. Fix with 'adlc secrets $ADLC_SLUG' + 'adlc up $ADLC_SLUG'"
+      fi
+    fi
   fi
-  if ! sync_repo; then log "WARN: fetch/sync failed"; sleep "$POLL_INTERVAL"; continue; fi
-  [ "$recovered" = 1 ] || { recover_interrupted; ensure_scope_labels; recovered=1; }
-  apply_ui_requests
+  beat sync
+  if ! sync_repo; then log "WARN: fetch/sync failed: $ERR"; beat nap; sleep "$POLL_INTERVAL"; continue; fi
+  [ "$recovered" = 1 ] || { beat recover; recover_interrupted; ensure_scope_labels; recovered=1; }
+  beat ui_requests; apply_ui_requests
   if [ -f "$STATE_DIR/paused" ]; then
     [ $((i % 10)) = 0 ] && log "paused (adlc resume $ADLC_SLUG)"
   else
-    start_regressions
-    promote_queued
-    [ $((i % 2)) = 0 ] && { watch_pr_checks; watch_main_checks; watch_closed_prs; watch_merged_open; merge_train; }
-    launch_ready
+    beat start_regressions; start_regressions
+    beat promote_queued; promote_queued
+    if [ $((i % 2)) = 0 ]; then
+      beat watch_pr_checks; watch_pr_checks
+      beat watch_main_checks; watch_main_checks
+      beat watch_closed_prs; watch_closed_prs
+      beat watch_merged_open; watch_merged_open
+      beat merge_train; merge_train
+    fi
+    beat launch_ready; launch_ready
   fi
-  [ $((i % 10)) = 0 ] && cleanup
-  stop_idle_emulator
-  [ $((i % 5)) = 0 ] && write_nightly
-  [ $((i % HOUSEKEEP_EVERY)) = 1 ] && housekeep
-  write_snapshot
-  write_settings
+  [ $((i % 10)) = 0 ] && { beat cleanup; cleanup; }
+  beat stop_idle_emulator; stop_idle_emulator
+  [ $((i % 5)) = 0 ] && { beat write_nightly; write_nightly; }
+  [ $((i % HOUSEKEEP_EVERY)) = 1 ] && { beat housekeep; housekeep; }
+  beat write_snapshot; write_snapshot
+  beat write_settings; write_settings
   i=$((i + 1))
+  beat nap
   nap
 done

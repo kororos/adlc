@@ -15,6 +15,30 @@
 const { execFileSync } = require("node:child_process")
 const fs = require("node:fs")
 
+// gh, with a time limit, retried once after 3 s. A failure throws an Error whose message is one line: gh's
+// own first error line (a proxy refusing the connection, GraphQL's "Something went wrong…"), not a stack.
+const GH_TIMEOUT_MS = Number(process.env.ADLC_GH_TIMEOUT ?? 150) * 1000
+function ghRun(args) {
+  let last
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 << 20, timeout: GH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] })
+    } catch (e) {
+      const said = String(e.stderr || "").split("\n").map((l) => l.trim()).find(Boolean)
+      last = e.code === "ETIMEDOUT" || e.signal ? `timed out after ${GH_TIMEOUT_MS / 1000}s` : said || String(e.message || e).split("\n")[0]
+      if (attempt === 1) execFileSync("sleep", ["3"])
+    }
+  }
+  const what = args[0] === "api" ? `gh api ${args[1] === "graphql" ? "graphql" : args[1]}` : `gh ${args.slice(0, 2).join(" ")}`
+  throw new Error(`${what}: ${last}`.slice(0, 300))
+}
+const ghJson = (args) => JSON.parse(ghRun(args))
+// Anything else that goes wrong: one line on stderr (the poller logs it and keeps the last good snapshot).
+process.on("uncaughtException", (e) => {
+  console.error(`adlc-queue: ${String(e?.message || e).split("\n")[0].slice(0, 300)}`)
+  process.exit(1)
+})
+
 const args = process.argv.slice(2)
 const all = args.includes("--all")
 const li = args.indexOf("--limit")
@@ -31,16 +55,16 @@ const query = `query($o:String!,$r:String!,$endCursor:String){repository(owner:$
           comments(last:1){nodes{author{login} createdAt body url}}
           blockedBy(first:100){nodes{number state}}
           parent{number parent{number}} subIssuesSummary{total completed}}}}}`
-const raw = execFileSync("gh", ["api", "graphql", "--paginate", "--slurp",
-  "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `r=${name}`], { encoding: "utf8", maxBuffer: 64 << 20 })
+const raw = ghRun(["api", "graphql", "--paginate", "--slurp",
+  "-f", `query=${query}`, "-f", `o=${owner}`, "-f", `r=${name}`])
 const issues = JSON.parse(raw).flatMap((p) => p.data.repository.issues.nodes)
 
 // Issues with an open agent PR (branch adlc/<n>-…) and the poller's switches (state/settings.json).
 const prIssues = new Set()
 const prOf = new Map()   // issue → its open agent PR {number, url}
 try {
-  for (const p of JSON.parse(execFileSync("gh", ["pr", "list", "-R", `${owner}/${name}`, "--state", "open", "--limit", "100",
-    "--json", "headRefName,number,url"], { encoding: "utf8" }))) {
+  for (const p of ghJson(["pr", "list", "-R", `${owner}/${name}`, "--state", "open", "--limit", "100",
+    "--json", "headRefName,number,url"])) {
     const m = p.headRefName.match(/^adlc\/(\d+)-/)
     if (m) { prIssues.add(Number(m[1])); prOf.set(Number(m[1]), { number: p.number, url: p.url }) }
   }
@@ -121,8 +145,7 @@ if (snapshot) {
       number title url isDraft createdAt author{login} reviewDecision mergeStateStatus
       labels(first:20){nodes{name}} closingIssuesReferences(first:5){nodes{number}}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`
-  const pr = JSON.parse(execFileSync("gh", ["api", "graphql", "-f", `query=${prQuery}`, "-f", `o=${owner}`, "-f", `r=${name}`],
-    { encoding: "utf8", maxBuffer: 64 << 20 })).data.repository.pullRequests.nodes
+  const pr = ghJson(["api", "graphql", "-f", `query=${prQuery}`, "-f", `o=${owner}`, "-f", `r=${name}`]).data.repository.pullRequests.nodes
   const item = (w, i) => ({
     rank: i + 1, number: w.n, title: w.title, url: w.url, state: w.state, milestone: w.ms,
     blockers: w.blockers.map((b) => ({ number: b, owner: work.get(b)?.state === "owner" })),
@@ -143,8 +166,7 @@ if (snapshot) {
     if (epics.length) {
       const q = `query($o:String!,$r:String!){repository(owner:$o,name:$r){${epics.map((e) => `e${e.number}:issue(number:${e.number}){
         subIssues(first:100){nodes{number title url state closedAt labels(first:30){nodes{name}} subIssuesSummary{total completed}}}}`).join(" ")}}}`
-      const repo = JSON.parse(execFileSync("gh", ["api", "graphql", "-f", `query=${q}`, "-f", `o=${owner}`, "-f", `r=${name}`],
-        { encoding: "utf8", maxBuffer: 64 << 20 })).data.repository
+      const repo = ghJson(["api", "graphql", "-f", `query=${q}`, "-f", `o=${owner}`, "-f", `r=${name}`]).data.repository
       for (const e of epics) subsOf.set(e.number, (repo[`e${e.number}`]?.subIssues.nodes ?? []).map((i) => {
         const w = work.get(i.number)
         const labels = i.labels.nodes.map((l) => l.name)
@@ -193,7 +215,7 @@ if (snapshot) {
   // adlc-<slug>[-<host>]-<test|publish|kvm>-<time>, no host on the main ADLC host). Best effort: the rest of
   // the snapshot doesn't depend on it.
   try {
-    const gh = (path) => JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 << 20 }))
+    const gh = (path) => ghJson(["api", path])
     const since = Date.now() - 6 * 3600_000
     // Newest first: page on until a page reaches past the 6 hours (at most 5 pages of 100).
     const runs = []

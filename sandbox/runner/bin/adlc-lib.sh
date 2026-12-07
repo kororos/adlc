@@ -14,6 +14,41 @@ export ADLC_WS REPO_DIR RUNS_DIR STATE_DIR LOG_DIR
 log() { printf '%s [%s] %s\n' "$(date -u +%FT%TZ)" "${ADLC_COMPONENT:-adlc}" "$*" >&2; }
 die() { log "FATAL: $*"; exit 1; }
 
+# Nothing in the runner may wait for a person at a terminal. The poller and the deployer run in tmux panes,
+# which are terminals: when the git credential helper failed (no token: GitHub answered 502 while minting
+# one), `git fetch` asked "Username for 'https://github.com':" there and the poller waited 26 h for an answer.
+# Exported, so delivery runs and Remote Control sessions get it too.
+export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+
+# How long a network call may take before it's given up (seconds): one gh call (including minting a token)
+# and one git fetch or clone. A call that hangs must never stop a loop for good.
+# shellcheck disable=SC2034  # used by the scripts that source this file
+GH_TIMEOUT=${ADLC_GH_TIMEOUT:-150}
+GIT_TIMEOUT=${ADLC_GIT_TIMEOUT:-300}
+
+# first_line <text>: the first non-empty line, trimmed to 300 characters (for one-line WARNs).
+first_line() { sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}' <<<"$1" | cut -c1-300; }
+# call <timeout-seconds> <command…>: runs the command with a time limit, its output discarded. On failure
+# it sets ERR to one line of what the command said on stderr (git's last "fatal:"/"error:" line, else the
+# first line; or that it timed out), ERR_ALL to all of it on one line, and returns its exit code:
+# `call 150 gh pr merge … || log "WARN: …: $ERR"`.
+ERR="" ERR_ALL=""
+# shellcheck disable=SC2034  # ERR_ALL: used by the scripts that source this file
+call() {
+  local secs=$1 e rc; shift
+  ERR="" ERR_ALL=""
+  e=$(timeout -k 10 "$secs" "$@" 2>&1 >/dev/null) && return 0
+  rc=$?
+  case $rc in
+    124|137) ERR="timed out after ${secs}s"; ERR_ALL=$ERR ;;
+    *) ERR=$(grep -E '^(fatal|error): ' <<<"$e" | tail -1 | cut -c1-300)
+       [ -n "$ERR" ] || ERR=$(first_line "$e")
+       ERR=${ERR:-exit $rc}
+       ERR_ALL=$(grep -v '^[[:space:]]*$' <<<"$e" | sed 's/^[[:space:]]*//' | paste -sd' ' - | cut -c1-400) ;;
+  esac
+  return "$rc"
+}
+
 # Print a secret's value (no trailing newline); empty if missing.
 secret() {
   local f="$SECRETS_DIR/$1"
@@ -53,13 +88,15 @@ slugify() {
 repo_ready() { [ -d "$REPO_DIR/.git" ]; }
 
 # Bring the shared clone to exactly origin/<default>. It is never a place where work happens.
+# On failure ERR says why (git's first error line, or that the fetch timed out).
 sync_repo() {
+  ERR="no clone at $REPO_DIR"
   repo_ready || return 1
-  git -C "$REPO_DIR" fetch --quiet --prune origin || return 1
+  call "$GIT_TIMEOUT" git -C "$REPO_DIR" fetch --quiet --prune origin || { ERR="git fetch: $ERR"; return 1; }
   local b; b=$(default_branch)
   git -C "$REPO_DIR" checkout --quiet --force "$b" 2>/dev/null \
-    || git -C "$REPO_DIR" checkout --quiet --force -B "$b" "origin/$b" || return 1
-  git -C "$REPO_DIR" reset --quiet --hard "origin/$b"
+    || call 60 git -C "$REPO_DIR" checkout --quiet --force -B "$b" "origin/$b" || { ERR="git checkout $b: $ERR"; return 1; }
+  call 60 git -C "$REPO_DIR" reset --quiet --hard "origin/$b" || { ERR="git reset to origin/$b: $ERR"; return 1; }
   # Remote Control puts on-demand session worktrees under .claude/worktrees: never touch them.
   git -C "$REPO_DIR" clean --quiet -fd --exclude=.claude/worktrees/
 }
@@ -135,7 +172,7 @@ prune_repo() {
 housekeep() {
   local before after
   before=$(free_gb)
-  prune_finished_runs
+  prune_finished_runs ""   # no images to keep beyond ADLC_KEEP_IMAGES (adlc-ci passes its own)
   docker image prune -f >/dev/null 2>&1 || true
   prune_build_cache "${ADLC_BUILD_CACHE_KEEP:-6GB}"
   docker volume prune -f >/dev/null 2>&1 || true

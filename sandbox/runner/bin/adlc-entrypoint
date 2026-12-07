@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # ADLC runner entrypoint: prepares credentials, Docker, the shared clone and the plugins,
 # then starts the tmux session that hosts Remote Control, the poller and the dev deployer.
+# `cmd && log … || log …`: the fallback after a failed log is harmless (SC2015).
+# shellcheck disable=SC2015
 set -euo pipefail
 ADLC_COMPONENT=entrypoint
 # shellcheck source=adlc-lib.sh
@@ -113,7 +115,8 @@ log "plugins ready"
 tmux kill-session -t adlc 2>/dev/null || true
 tmux new-session -d -s adlc -n rc "adlc-rc"
 tmux pipe-pane -t adlc:rc -o "cat >>'$LOG_DIR/rc.log'"
-tmux new-window -t adlc -n poller "adlc-poller 2>&1 | tee -a '$LOG_DIR/poller.log'"
+# The poller under adlc-keepalive: started again when it exits, or when its heartbeat stops (stuck).
+tmux new-window -t adlc -n poller "adlc-keepalive '$STATE_DIR/heartbeat' adlc-poller 2>&1 | tee -a '$LOG_DIR/poller.log'"
 tmux new-window -t adlc -n deployer "adlc-deployer 2>&1 | tee -a '$LOG_DIR/deployer.log'"
 tmux new-window -t adlc -n shell "bash -l"
 tmux select-window -t adlc:rc

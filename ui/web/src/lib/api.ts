@@ -245,8 +245,11 @@ export type Project = Omit<ProjectSummary, "counts" | "snapshotAt" | "attention"
   settings: Setting[] | null
   leadModel: string | null   // ADLC_LEAD_MODEL: the lead's ADLC default
   nightly: Nightly | null
-  health: Record<Component, { updated: string | null; last: string; lastSince?: string | null }>
+  // heartbeat: the poller's, rewritten at every step of its loop (step: the step it was last in).
+  health: Record<Component, { updated: string | null; last: string; lastSince?: string | null; heartbeat?: { at: string; step: string } }>
   snapshot: Snapshot | null
+  // The last GitHub snapshot refresh failed: `snapshot` is the last good one.
+  snapshotError: { at: string | null; error: string } | null
 }
 
 // The project's nightly workflow: how the runner can start it, and its latest run.

@@ -387,12 +387,24 @@ function state(p, detail = false) {
     const lines = tailLines(f, 200)
     return [c, { updated: mtime(f), last: stripAnsi(lines.at(-1) ?? "").slice(0, 300), lastSince: repeatedSince(lines) }]
   }))
+  // The poller's heartbeat (state/heartbeat: "<epoch> <step>", rewritten at every step of its loop). It logs
+  // only when something happens, so its log's age says nothing about whether it's alive; this does.
+  // adlc-keepalive restarts it after ADLC_STALE_MIN minutes without one.
+  try {
+    const [epoch, step] = fs.readFileSync(st("heartbeat"), "utf8").trim().split(/\s+/)
+    const at = Number(epoch)
+    if (at > 0 && health.poller) health.poller.heartbeat = { at: new Date(at * 1000).toISOString(), step: /^[a-z_]{1,40}$/.test(step ?? "") ? step : "" }
+  } catch { /* an older runner: no heartbeat */ }
+  // The last snapshot refresh failed (state/snapshot_error, removed when one works): the snapshot shown is the
+  // last good one.
+  const snapErr = readJson(st("snapshot_error"))
+  const snapshotError = snapErr && typeof snapErr.error === "string" ? { at: typeof snapErr.at === "string" ? snapErr.at : null, error: snapErr.error.slice(0, 300) } : null
   return {
     ...p,
     paused: fs.existsSync(st("paused")),
     loggedIn: fs.existsSync(st("logged_in")),
     backoffUntil, pending, devDeployed, devMissingSecrets, dockerUsage, mergeTrain, settings, leadModel, nightly, active, health,
-    snapshot,
+    snapshot, snapshotError,
   }
 }
 

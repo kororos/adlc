@@ -6,6 +6,7 @@ import {
 } from "lucide-react"
 import { useState } from "react"
 import { Chip, ExpandCard, ExpandSection, Info } from "@/components/expand"
+import { useNow } from "@/lib/use-now"
 import { useOpen } from "@/lib/use-open"
 import { EmptyState, Stat } from "@/components/chrome"
 import { ActivityPanel } from "@/components/activity"
@@ -53,7 +54,10 @@ export function ProjectPage({ slug, tab }: { slug: string; tab: ProjectTab }) {
           <h1 className="flex items-center gap-3 text-3xl font-semibold tracking-tight">{p.slug}<PipelineBadge paused={p.paused} backoffUntil={p.backoffUntil} /></h1>
           <p className="mt-1 text-sm text-muted-foreground">
             <a href={`https://github.com/${p.repo}`} target="_blank" rel="noreferrer" className="hover:text-foreground">{p.repo}</a>
-            {" · "}GitHub data {ago(s?.generatedAt)}{p.devDeployed ? <> · dev runs <span className="font-mono">{p.devDeployed}</span></> : null}
+            {" · "}{p.snapshotError
+              ? <span className="text-amber-600" title={`Refreshing it failed: ${p.snapshotError.error}`}>GitHub data from {ago(s?.generatedAt)} (stale: {p.snapshotError.error})</span>
+              : <>GitHub data {ago(s?.generatedAt)}</>}
+            {p.devDeployed ? <> · dev runs <span className="font-mono">{p.devDeployed}</span></> : null}
           </p>
         </div>
         <PauseControl slug={p.slug} paused={p.paused} pending={p.pending} />
@@ -534,6 +538,19 @@ function DockerUsage({ dockerUsage }: { dockerUsage: Project["dockerUsage"] }) {
   )
 }
 
+// The poller's heartbeat: when it's late, the step it's in (adlc-keepalive restarts it after 20 min).
+function Heartbeat({ beat }: { beat?: { at: string; step: string } }) {
+  const now = useNow()
+  if (!beat) return null
+  const min = Math.floor((now - new Date(beat.at).getTime()) / 60_000)
+  if (min < 5) return null
+  return (
+    <span className="text-xs text-amber-600">
+      No heartbeat for {min} min{beat.step ? <>, in step <span className="font-mono">{beat.step}</span></> : null}. It's restarted after 20 min.
+    </span>
+  )
+}
+
 function HealthTab({ p }: { p: Project }) {
   const [log, setLog] = useState<Component>("poller")
   const [logOpen, setLogOpen] = useOpen(`log:${p.slug}`, false)
@@ -550,9 +567,10 @@ function HealthTab({ p }: { p: Project }) {
             className={cn("grid gap-2 rounded-xl border bg-card p-4 text-left transition-colors hover:border-primary/40", logOpen && log === c.id && "border-primary ring-2 ring-primary/15")}>
             <span className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-2 font-medium"><Server className="size-4 text-primary" />{c.name}</span>
-              <Freshness iso={p.health[c.id].updated} staleAfterMin={c.staleAfterMin} />
+              <Freshness iso={p.health[c.id].heartbeat?.at ?? p.health[c.id].updated} staleAfterMin={p.health[c.id].heartbeat ? 5 : c.staleAfterMin} />
             </span>
             <span className="text-xs text-muted-foreground">{c.what}</span>
+            <Heartbeat beat={p.health[c.id].heartbeat} />
             <span className="truncate font-mono text-xs text-muted-foreground">{p.health[c.id].last || "no log yet"}</span>
           </button>
         ))}
