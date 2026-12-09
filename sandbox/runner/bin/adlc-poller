@@ -580,6 +580,18 @@ request_rework() { # request_rework <pr> <issue> <head sha> <what> <comment> [al
   local pr=$1 n=$2 sha=$3 what=$4 body=$5 max f tried from=adlc:pr-open
   max=$(rework_max "${6:+conflicts}")
   is_running "$n" && return 0
+  # A closed issue never runs again (only open issues start), so sending its PR back would only relabel the
+  # closed issue adlc:ready and leave the PR waiting for a rework that never comes (#700 / PR #703). Say so
+  # once per commit instead: close the PR, or reopen the issue to have it reworked. Unknown state: next cycle.
+  local state
+  state=$(gh issue view "$n" -R "$R" --json state --jq .state 2>/dev/null) || return 0
+  if [ "$state" != OPEN ]; then
+    if ! grep -qx "$sha" "$CI_DIR/closed-$pr" 2>/dev/null; then
+      echo "$sha" >>"$CI_DIR/closed-$pr"
+      log "#$n is closed: PR #$pr not sent back for a rework ($what on ${sha:0:7}). Close the PR, or reopen #$n to have it reworked"
+    fi
+    return 0
+  fi
   if ! has_label "$n" adlc:pr-open; then
     [ "${6:-}" = also-blocked ] && has_label "$n" adlc:blocked || return 0
     from=adlc:blocked
