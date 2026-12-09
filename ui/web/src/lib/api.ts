@@ -122,7 +122,7 @@ export type ProjectAction = "pause" | "resume" | "run_nightly" | `${SettingKey}:
 
 export type MergeTrainStatus =
   | "queued" | "updating" | "checks" | "ready" | "merged" | "agent" | "conflicts" | "checking"
-  | "failed" | "blocked" | "needs-reapproval" | "changes-requested" | "hold" | "needs-you"
+  | "failed" | "blocked" | "needs-reapproval" | "changes-requested" | "hold" | "needs-you" | "issue-closed"
 export type MergeTrain = {
   mode: "on" | "dry-run"
   updated: string

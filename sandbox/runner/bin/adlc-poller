@@ -919,6 +919,21 @@ merge_train() {
     n=$(sed -E 's#^adlc/([0-9]+)-.*#\1#' <<<"$branch")
     if [ "$hold" = true ]; then entries+=("$(train_entry "$pr" "$n" hold "adlc:hold on the PR")"); continue; fi
     if [ "$changes" = true ]; then entries+=("$(train_entry "$pr" "$n" changes-requested "a review requests changes")"); continue; fi
+    # A PR whose issue is closed is never merged, approved or not: closing the issue means you don't want it
+    # (or not like this). It doesn't hold up the PRs behind it, and GitHub's auto-merge (the agents turn it on
+    # for low and medium risk) is turned off with the train on, so GitHub doesn't merge it either. Reopen the
+    # issue to put it back in the train, or close the PR (its branch is archived).
+    local istate
+    istate=$(gh issue view "$n" -R "$R" --json state --jq .state 2>/dev/null) || istate=""
+    if [ "$istate" != OPEN ]; then
+      if [ -z "$istate" ]; then entries+=("$(train_entry "$pr" "$n" checking "can't read #$n's state; tried again next pass")"); continue; fi
+      if [ "$automerge" = true ] && [ "$mode" = on ]; then gh pr merge "$pr" -R "$R" --disable-auto >/dev/null 2>&1 || true; fi
+      if ! grep -qx "$head" "$CI_DIR/train-closed-$pr" 2>/dev/null; then
+        echo "$head" >>"$CI_DIR/train-closed-$pr"
+        log "merge train: PR #$pr is not merged: its issue #$n is closed. Close the PR, or reopen #$n to merge it"
+      fi
+      entries+=("$(train_entry "$pr" "$n" issue-closed "#$n is closed, so it isn't merged: close the PR, or reopen #$n")"); continue
+    fi
     if [ "$approved" = policy ]; then
       # Low/medium risk: no approval needed. GitHub's auto-merge would merge it on green without the train's
       # order and overlap check, so with the train on, the train merges it instead.

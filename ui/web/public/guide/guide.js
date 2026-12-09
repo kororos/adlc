@@ -359,7 +359,7 @@ const FIXES = [
     "Regressions (`adlc:regression`) run right after Run next, ahead of epics and milestones. One opened without a state (a nightly script that adds only `adlc:regression`) is started automatically, once. Older runner images did neither.",
     ["Press Run next on it to start it now.", "Update the runner so this happens by itself (see \"The dev server runs old code\")."]],
   ["Pipeline", "A closed issue got adlc:ready again, and its PR stays open",
-    "Runners before 2026-12-09 sent an open agent PR back for a rework (conflicts, failed checks) even when you had closed its issue: the closed issue was relabelled adlc:ready and the rework never ran, since only open issues start. Current runners leave it alone and log once \"#<n> is closed: PR #<pr> not sent back for a rework\".",
+    "Runners before 2026-12-09 sent an open agent PR back for a rework (conflicts, failed checks) even when you had closed its issue: the closed issue was relabelled adlc:ready and the rework never ran, since only open issues start. Current runners leave it alone and log once \"#<n> is closed: PR #<pr> not sent back for a rework\"; the merge train doesn't merge such a PR either (its card says \"issue closed\").",
     ["Don't want the change: close the PR (its branch is archived) and remove the label.", "Still want it: reopen the issue, and the rework runs."],
     "gh pr close <pr> -R <owner/repo>\ngh issue edit <n> -R <owner/repo> --remove-label adlc:ready"],
   ["Pipeline", "An issue being worked on shows no branch under Development on GitHub",
