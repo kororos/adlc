@@ -26,7 +26,7 @@ jobs:
         uses: pnpm/action-setup@v4
       - if: steps.gate.outputs.run == 'true'
         uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version: 26, cache: pnpm }
       - if: steps.gate.outputs.run == 'true'
         # The ADLC CI image already has the browser's system libraries (ADLC_BROWSER_DEPS=1): download only the browser.
         run: pnpm install --frozen-lockfile && pnpm --filter app exec playwright install $([ "${ADLC_BROWSER_DEPS:-}" = 1 ] || echo --with-deps) chromium
@@ -62,7 +62,7 @@ jobs:
         uses: pnpm/action-setup@v4
       - if: steps.gate.outputs.run == 'true'
         uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version: 26, cache: pnpm }
       - if: steps.gate.outputs.run == 'true'
         uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
@@ -141,7 +141,7 @@ jobs:
         uses: pnpm/action-setup@v4
       - if: steps.gate.outputs.run == 'true'
         uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
+        with: { node-version: 26, cache: pnpm }
       - if: steps.gate.outputs.run == 'true'
         run: pnpm install --frozen-lockfile && curl -Ls https://get.maestro.mobile.dev | bash
       - if: steps.gate.outputs.run == 'true'

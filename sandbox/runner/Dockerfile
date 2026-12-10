@@ -1,12 +1,14 @@
 # ADLC runner base image: Claude Code CLI, gh, git, Docker CLI (talks to the project's DinD sidecar),
-# Node 22 + corepack (pnpm), yq, jq, tmux. Stack layers (sandbox/runner/stacks/*.Dockerfile) build on it.
-FROM node:22-bookworm-slim
+# Node 26 + corepack (pnpm), yq, jq, tmux. Stack layers (sandbox/runner/stacks/*.Dockerfile) build on it.
+FROM node:26-bookworm-slim
 LABEL org.adlc.managed="true"
 
 ARG ADLC_UID=1000
 ARG ADLC_GID=1000
 ARG CLAUDE_CODE_VERSION=2.1.300
 ARG YQ_VERSION=v4.44.3
+# Node 25+ no longer ships corepack: installed from npm, pinned.
+ARG COREPACK_VERSION=0.37.0
 ARG GH_MIN_VERSION=2.94.0
 ARG TARGETARCH
 
@@ -34,7 +36,8 @@ RUN v=$(gh --version | head -1 | awk '{print $3}') \
 RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${TARGETARCH:-amd64}" -o /usr/local/bin/yq \
  && chmod +x /usr/local/bin/yq
 
-RUN corepack enable \
+RUN npm install -g "corepack@${COREPACK_VERSION}" \
+ && corepack enable \
  && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && npm cache clean --force
 

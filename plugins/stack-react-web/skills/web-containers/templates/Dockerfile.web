@@ -1,11 +1,12 @@
 # apps/<app>/Dockerfile (build context: repo root). Targets: dev (vite, source mounted) and prod (nginx).
 # Replace <app> with the app folder (e.g. web) and list the workspace packages the app depends on.
-FROM node:22-bookworm-slim AS base
+FROM node:26-bookworm-slim AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
 # Builds behind the ADLC egress proxy: Node's fetch (used by corepack to download pnpm) only
 # honours HTTP(S)_PROXY with this set. The prod stage starts from a fresh image without it.
 ENV NODE_USE_ENV_PROXY=1
-RUN corepack enable
+# Node 25+ no longer ships corepack: installed from npm, pinned.
+RUN npm install -g corepack@0.37.0 && corepack enable
 WORKDIR /repo
 
 FROM base AS deps

@@ -112,7 +112,7 @@ The test environment and CI templates must follow ADLC's runner rules (see `plug
 
 ## Step 4: tools, network and setup questions (only if needed)
 
-**Tools on the dev server**: `sandbox/runner/stacks/<name>.Dockerfile`. The base image has Node 22 with pnpm, git, gh, Claude Code, the Docker CLI with compose, jq, yq and tmux. Add only what the agents need to build and test:
+**Tools on the dev server**: `sandbox/runner/stacks/<name>.Dockerfile`. The base image has Node 26 with pnpm (corepack), git, gh, Claude Code, the Docker CLI with compose, jq, yq and tmux. Add only what the agents need to build and test:
 
 ```dockerfile
 # <name> stack layer: <what it installs>.
