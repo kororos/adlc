@@ -139,7 +139,7 @@ function actions() {
       } else if (pr.checks === "green" && S.risk === "high") {
         if (!pr.approved || pr.stale) a("you", pr.stale ? "Approve again" : "Approve the PR", "GitHub → Files changed → Review changes → Approve", () => {
           pr.approved = true; pr.stale = false; S.review = false
-          log("you", "Approved PR #204. The merge train queues it in approval order.")
+          log("you", "Approved PR #204. The merge train queues it in order of first approval.")
         })
         if (pr.approved && !pr.stale) {
           a("train", "Merge train reaches #204", "Front of the train: update, green checks, merge", () => {
@@ -338,6 +338,10 @@ const FIXES = [
     "Those files are the project's setup record. Unattended agents can't change them; only you can, through init. The blocked comment names the section to update.",
     ["In a Claude session: `/adlc-core:init --update <section>` (e.g. `secrets` for secret file locations and modes). Confirm the values and merge its PR.", "Relabel the issue `adlc:ready`: the agent does the rest of it.", "When the issue itself asks for that change (e.g. documenting a convention in CLAUDE.md), current runs don't block: the PR lists the exact text under Owner edits needed. Commit it to the branch, then merge.", "A blocked issue relabelled ready while nothing it asked for changed (no comment, no commit, still missing) stays blocked and says what's still needed. Environmental aborts are always retried."],
     "/adlc-core:init --update secrets"],
+  ["PRs", "After you re-approved a PR, the PRs that had waited for it merged first",
+    "Older runners queued approved PRs by their latest approval, so re-approving moved a PR behind the ones that had waited for it. Then it needed another update, and maybe a conflict rework, after they merged. Current runners queue by first approval, so a re-approved PR keeps its place.",
+    ["Update the runner: `adlc up <slug>`."],
+    "adlc up <slug>"],
   ["PRs", "Approved PRs were all reworked for conflicts at once, and keep needing re-approval",
     "Older runners sent every conflicting agent PR back to the agent at the same time, and let the next PR overtake one waiting for re-approval, so each merge caused new conflicts. Current runners rework a queued PR only when it reaches the front, and a PR waiting for re-approval keeps its place.",
     ["Re-approve the PR at the front of the train (Needs you → Merge train).", "The PRs behind it then merge one by one, each brought up to date (and reworked if it conflicts) when its turn comes."]],
