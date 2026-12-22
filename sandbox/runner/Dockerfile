@@ -5,7 +5,9 @@ LABEL org.adlc.managed="true"
 
 ARG ADLC_UID=1000
 ARG ADLC_GID=1000
-ARG CLAUDE_CODE_VERSION=2.1.300
+# Pinned (no auto-update): `opus`, `sonnet` and `haiku` mean whatever this version maps them to.
+# 2.1.354+ maps opus/sonnet to the 5.6 models.
+ARG CLAUDE_CODE_VERSION=2.1.355
 ARG YQ_VERSION=v4.44.3
 # Node 25+ no longer ships corepack: installed from npm, pinned.
 ARG COREPACK_VERSION=0.37.0
